@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calculator,
   Receipt,
@@ -135,6 +135,8 @@ export default function App() {
   const [expenseType, setExpenseType] = useState('general'); // 'general' | 'alcohol' | 'custom'
   const [customParticipantIds, setCustomParticipantIds] = useState([]);
   const [editingExpenseId, setEditingExpenseId] = useState(null);
+
+  const expenseFormRef = useRef(null);
 
   const hasDrinkers = useMemo(
     () => state.participants.some((p) => p.drinksAlcohol),
@@ -589,7 +591,7 @@ export default function App() {
         setCustomParticipantIds([]);
       }
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    expenseFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const cancelEditExpense = () => {
@@ -1137,10 +1139,127 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Formulario rápido de ticket */}
+              {/* 1. Gestión de participantes (ARRIBA DE TODO) */}
+              <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3">
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-[#F97316]" />
+                  Participantes ({state.participants.length})
+                </h3>
+
+                <form onSubmit={handleAddParticipant} className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newName}
+                      onChange={(e) => setNewName(e.target.value)}
+                      placeholder="Nombre (ej: Valen)"
+                      className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                    />
+                    <input
+                      type="text"
+                      value={newAlias}
+                      onChange={(e) => setNewAlias(e.target.value)}
+                      placeholder="Alias/CBU (opcional)"
+                      className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNewDrinks((v) => !v)}
+                      className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                        newDrinks
+                          ? 'bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]'
+                          : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                      }`}
+                    >
+                      <Wine className="w-3.5 h-3.5" />
+                      <span>{newDrinks ? 'Toma alcohol' : 'No toma alcohol'}</span>
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
+                    >
+                      + Sumar
+                    </button>
+                  </div>
+                </form>
+
+                <div className="space-y-2 pt-1">
+                  {state.participants.map((p) => (
+                    <div
+                      key={p.id}
+                      className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold truncate">{p.name}</p>
+                          {editingParticipantId === p.id ? (
+                            <div className="flex items-center gap-1.5 mt-1">
+                              <input
+                                type="text"
+                                value={editAliasValue}
+                                onChange={(e) => setEditAliasValue(e.target.value)}
+                                placeholder="Alias o CBU"
+                                className="bg-[#1A1D23] border border-[#F97316] rounded-lg px-2 py-1 text-xs text-[#F3F4F6] w-36 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => saveParticipantAlias(p.id)}
+                                className="px-2 py-1 rounded-lg bg-[#10B981] text-[#121417] text-xs font-bold"
+                              >
+                                OK
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingParticipantId(p.id);
+                                setEditAliasValue(p.alias || '');
+                              }}
+                              className="text-[11px] text-gray-400 hover:text-[#F97316] flex items-center gap-1"
+                            >
+                              <span>{p.alias ? `Alias: ${p.alias}` : '+ Agregar alias'}</span>
+                              <Pencil className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => toggleParticipantAlcohol(p.id)}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition ${
+                              p.drinksAlcohol
+                                ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#10B981]'
+                                : 'bg-[#1A1D23] border-[#2A2E37] text-gray-400'
+                            }`}
+                          >
+                            <Wine className="w-3 h-3" />
+                            <span>{p.drinksAlcohol ? 'Toma' : 'No toma'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => removeParticipant(p.id)}
+                            className="p-2 rounded-lg text-gray-500 hover:text-[#EF4444] active:scale-95"
+                            aria-label={`Eliminar a ${p.name}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* 2. Formulario rápido de ticket */}
               <form
+                ref={expenseFormRef}
                 onSubmit={handleSaveExpense}
-                className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3"
+                className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3 scroll-mt-20"
               >
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold flex items-center gap-2">
@@ -1197,7 +1316,7 @@ export default function App() {
                   <label className="text-xs text-gray-400 font-medium">¿Quién pagó?</label>
                   {state.participants.length === 0 ? (
                     <p className="text-xs text-[#EF4444]">
-                      Agregá al menos un participante abajo para cargar gastos.
+                      Agregá al menos un participante arriba para cargar gastos.
                     </p>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
@@ -1343,123 +1462,7 @@ export default function App() {
                 </button>
               </form>
 
-              {/* Gestión de participantes */}
-              <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3">
-                <h3 className="text-sm font-bold flex items-center gap-2">
-                  <UserPlus className="w-4 h-4 text-[#F97316]" />
-                  Participantes ({state.participants.length})
-                </h3>
-
-                <form onSubmit={handleAddParticipant} className="space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={newName}
-                      onChange={(e) => setNewName(e.target.value)}
-                      placeholder="Nombre (ej: Valen)"
-                      className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
-                    />
-                    <input
-                      type="text"
-                      value={newAlias}
-                      onChange={(e) => setNewAlias(e.target.value)}
-                      placeholder="Alias/CBU (opcional)"
-                      className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setNewDrinks((v) => !v)}
-                      className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-                        newDrinks
-                          ? 'bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]'
-                          : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                      }`}
-                    >
-                      <Wine className="w-3.5 h-3.5" />
-                      <span>{newDrinks ? 'Toma alcohol' : 'No toma alcohol'}</span>
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
-                    >
-                      + Sumar
-                    </button>
-                  </div>
-                </form>
-
-                <div className="space-y-2 pt-1">
-                  {state.participants.map((p) => (
-                    <div
-                      key={p.id}
-                      className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold truncate">{p.name}</p>
-                          {editingParticipantId === p.id ? (
-                            <div className="flex items-center gap-1.5 mt-1">
-                              <input
-                                type="text"
-                                value={editAliasValue}
-                                onChange={(e) => setEditAliasValue(e.target.value)}
-                                placeholder="Alias o CBU"
-                                className="bg-[#1A1D23] border border-[#F97316] rounded-lg px-2 py-1 text-xs text-[#F3F4F6] w-36 focus:outline-none"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => saveParticipantAlias(p.id)}
-                                className="px-2 py-1 rounded-lg bg-[#10B981] text-[#121417] text-xs font-bold"
-                              >
-                                OK
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingParticipantId(p.id);
-                                setEditAliasValue(p.alias || '');
-                              }}
-                              className="text-[11px] text-gray-400 hover:text-[#F97316] flex items-center gap-1"
-                            >
-                              <span>{p.alias ? `Alias: ${p.alias}` : '+ Agregar alias'}</span>
-                              <Pencil className="w-2.5 h-2.5" />
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => toggleParticipantAlcohol(p.id)}
-                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition ${
-                              p.drinksAlcohol
-                                ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#10B981]'
-                                : 'bg-[#1A1D23] border-[#2A2E37] text-gray-400'
-                            }`}
-                          >
-                            <Wine className="w-3 h-3" />
-                            <span>{p.drinksAlcohol ? 'Toma' : 'No toma'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => removeParticipant(p.id)}
-                            className="p-2 rounded-lg text-gray-500 hover:text-[#EF4444] active:scale-95"
-                            aria-label={`Eliminar a ${p.name}`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Listado de gastos */}
+              {/* 3. Listado de gastos */}
               <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3">
                 <h3 className="text-sm font-bold">
                   Tickets cargados ({state.expenses.length})
@@ -1467,7 +1470,7 @@ export default function App() {
 
                 {state.expenses.length === 0 ? (
                   <p className="text-sm text-gray-400 text-center py-4">
-                    Todavía no cargaron ningún ticket. ¡Arrancá arriba!
+                    Todavía no cargaron ningún ticket. ¡Cargalo arriba!
                   </p>
                 ) : (
                   <div className="space-y-2">
