@@ -17,12 +17,19 @@ import {
   ArrowRight,
   Flame,
   X,
+  Users,
+  History,
+  BookmarkPlus,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 
 const STORAGE_KEY = 'no_me_robes_raton_v1';
+const HISTORY_STORAGE_KEY = 'no_me_robes_raton_history_v1';
 
 const DEFAULT_STATE = {
   activeTab: 'calc',
+  roundTo100: false,
   calc: {
     adultsNormal: 4,
     adultsBig: 2,
@@ -54,6 +61,20 @@ const roundQty = (num, decimals = 1) => {
   return Math.round(num * factor) / factor;
 };
 
+const formatDateAR = (isoString) => {
+  try {
+    return new Date(isoString).toLocaleDateString('es-AR', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+};
+
 export default function App() {
   const [state, setState] = useState(() => {
     try {
@@ -63,6 +84,7 @@ export default function App() {
       return {
         ...DEFAULT_STATE,
         ...parsed,
+        roundTo100: Boolean(parsed.roundTo100),
         calc: {
           ...DEFAULT_STATE.calc,
           ...(parsed.calc || {}),
@@ -82,8 +104,23 @@ export default function App() {
     }
   });
 
+  const [history, setHistory] = useState(() => {
+    try {
+      const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
   const [toast, setToast] = useState(null);
   const [showResetModal, setShowResetModal] = useState(false);
+  const [showSaveHistoryModal, setShowSaveHistoryModal] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [historyTitle, setHistoryTitle] = useState('');
+  const [expandedHistoryId, setExpandedHistoryId] = useState(null);
 
   // Estados locales de formularios (Pestaña 2)
   const [newName, setNewName] = useState('');
@@ -93,10 +130,16 @@ export default function App() {
   const [editAliasValue, setEditAliasValue] = useState('');
 
   const [expenseDesc, setExpenseDesc] = useState('');
-  const [expenseAmount, setExpenseAmount] = useState('');
+  const [expenseAmountDigits, setExpenseAmountDigits] = useState('');
   const [expensePayerId, setExpensePayerId] = useState('');
-  const [expenseType, setExpenseType] = useState('general'); // 'general' | 'alcohol'
+  const [expenseType, setExpenseType] = useState('general'); // 'general' | 'alcohol' | 'custom'
+  const [customParticipantIds, setCustomParticipantIds] = useState([]);
   const [editingExpenseId, setEditingExpenseId] = useState(null);
+
+  const hasDrinkers = useMemo(
+    () => state.participants.some((p) => p.drinksAlcohol),
+    [state.participants]
+  );
 
   useEffect(() => {
     try {
@@ -105,6 +148,14 @@ export default function App() {
       // Ignorar si el almacenamiento está lleno o bloqueado
     }
   }, [state]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
+    } catch {
+      // Ignorar si el almacenamiento está lleno o bloqueado
+    }
+  }, [history]);
 
   useEffect(() => {
     if (state.participants.length > 0) {
@@ -116,6 +167,19 @@ export default function App() {
       setExpensePayerId('');
     }
   }, [state.participants, expensePayerId]);
+
+  // Protección lógica: si nadie toma alcohol, evitar dejar seleccionada la opción "Solo alcohol"
+  useEffect(() => {
+    if (!hasDrinkers && expenseType === 'alcohol') {
+      setExpenseType('general');
+    }
+  }, [hasDrinkers, expenseType]);
+
+  // Sincronizar participantes válidos si se edita o borra alguno en modo custom
+  useEffect(() => {
+    const validIds = new Set(state.participants.map((p) => p.id));
+    setCustomParticipantIds((prev) => prev.filter((id) => validIds.has(id)));
+  }, [state.participants]);
 
   const showToast = (message, tone = 'success') => {
     setToast({ message, tone });
@@ -151,7 +215,6 @@ export default function App() {
 
     const items = [];
 
-    // Carne principal (asado/vacío/cortes varios)
     const carneKg = roundQty(adultsNormal * 0.45 + adultsBig * 0.65 + kids * 0.25, 1);
     items.push({
       id: 'carne',
@@ -161,7 +224,6 @@ export default function App() {
       emoji: '🥩',
     });
 
-    // Achuras
     let achurasKg = 0;
     if (options.achuras) {
       const chorizos = Math.ceil(adultsNormal * 1 + adultsBig * 1.5 + kids * 0.5);
@@ -183,7 +245,6 @@ export default function App() {
       });
     }
 
-    // Carbón según total de carne + achuras
     const totalParrillaKg = carneKg + achurasKg;
     const carbonKg = Math.max(4, Math.ceil(totalParrillaKg * 1.15));
     items.push({
@@ -194,7 +255,6 @@ export default function App() {
       emoji: '🪵',
     });
 
-    // Pan y ensalada
     if (options.panEnsalada) {
       const panKg = roundQty(Math.max(0.5, totalAdults * 0.18 + kids * 0.1), 1);
       const ensaladaKg = roundQty(Math.max(0.5, totalAdults * 0.22 + kids * 0.12), 1);
@@ -214,7 +274,6 @@ export default function App() {
       });
     }
 
-    // Bebidas con alcohol (solo adultos)
     if (options.alcohol && totalAdults > 0) {
       const cervezaL = roundQty(adultsNormal * 0.8 + adultsBig * 1.2, 1);
       const fernetBottles = Math.max(1, Math.ceil(totalAdults / 6));
@@ -242,7 +301,6 @@ export default function App() {
       });
     }
 
-    // Gaseosas y agua
     if (options.gaseosas) {
       const sinAlcoholL = roundQty(
         options.alcohol
@@ -259,7 +317,6 @@ export default function App() {
       });
     }
 
-    // Hielo
     if (options.hielo) {
       const bolsasHielo = Math.max(1, Math.ceil(totalPeople / 4));
       items.push({
@@ -334,6 +391,45 @@ export default function App() {
   };
 
   // ==================== LÓGICA PESTAÑA 2: GASTOS ====================
+  const formattedAmountDisplay = useMemo(() => {
+    if (!expenseAmountDigits) return '';
+    return Number(expenseAmountDigits).toLocaleString('es-AR');
+  }, [expenseAmountDigits]);
+
+  const handleAmountChange = (e) => {
+    const digits = e.target.value.replace(/\D/g, '').slice(0, 11);
+    const cleaned = digits.replace(/^0+/, '');
+    setExpenseAmountDigits(cleaned);
+  };
+
+  const handleMultiplyThousand = () => {
+    if (!expenseAmountDigits) {
+      showToast('Escribí un número primero', 'error');
+      return;
+    }
+    const next = String(Number(expenseAmountDigits) * 1000).slice(0, 11);
+    setExpenseAmountDigits(next);
+  };
+
+  const handleSelectExpenseType = (nextType) => {
+    if (nextType === 'alcohol' && !hasDrinkers) {
+      showToast('Marcá al menos 1 persona que tome alcohol', 'error');
+      return;
+    }
+    if (nextType === 'custom' && expenseType !== 'custom') {
+      if (customParticipantIds.length === 0) {
+        setCustomParticipantIds(state.participants.map((p) => p.id));
+      }
+    }
+    setExpenseType(nextType);
+  };
+
+  const toggleCustomParticipant = (id) => {
+    setCustomParticipantIds((prev) =>
+      prev.includes(id) ? prev.filter((pid) => pid !== id) : [...prev, id]
+    );
+  };
+
   const handleAddParticipant = (e) => {
     e.preventDefault();
     const trimmed = newName.trim();
@@ -360,6 +456,11 @@ export default function App() {
       ...prev,
       participants: [...prev.participants, newPerson],
     }));
+
+    if (expenseType === 'custom') {
+      setCustomParticipantIds((prev) => [...prev, newPerson.id]);
+    }
+
     setNewName('');
     setNewAlias('');
     setNewDrinks(true);
@@ -396,13 +497,21 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       participants: prev.participants.filter((p) => p.id !== id),
+      expenses: prev.expenses.map((exp) =>
+        exp.type === 'custom' && Array.isArray(exp.participantIds)
+          ? {
+              ...exp,
+              participantIds: exp.participantIds.filter((pid) => pid !== id),
+            }
+          : exp
+      ),
     }));
   };
 
   const handleSaveExpense = (e) => {
     e.preventDefault();
     const desc = expenseDesc.trim();
-    const cleanAmount = Number(String(expenseAmount).replace(',', '.'));
+    const cleanAmount = Number(expenseAmountDigits);
 
     if (!desc) {
       showToast('Falta la descripción del gasto', 'error');
@@ -416,20 +525,28 @@ export default function App() {
       showToast('Agregá un participante primero', 'error');
       return;
     }
+    if (expenseType === 'alcohol' && !hasDrinkers) {
+      showToast('Nadie está marcado como "Toma alcohol"', 'error');
+      return;
+    }
+    if (expenseType === 'custom' && customParticipantIds.length === 0) {
+      showToast('Elegí al menos 1 participante para dividir este gasto', 'error');
+      return;
+    }
+
+    const payload = {
+      description: desc,
+      amount: Math.round(cleanAmount),
+      payerId: expensePayerId,
+      type: expenseType,
+      ...(expenseType === 'custom' ? { participantIds: customParticipantIds } : {}),
+    };
 
     if (editingExpenseId) {
       setState((prev) => ({
         ...prev,
         expenses: prev.expenses.map((exp) =>
-          exp.id === editingExpenseId
-            ? {
-                ...exp,
-                description: desc,
-                amount: Math.round(cleanAmount),
-                payerId: expensePayerId,
-                type: expenseType,
-              }
-            : exp
+          exp.id === editingExpenseId ? { ...exp, ...payload } : exp
         ),
       }));
       setEditingExpenseId(null);
@@ -437,10 +554,7 @@ export default function App() {
     } else {
       const newExp = {
         id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        description: desc,
-        amount: Math.round(cleanAmount),
-        payerId: expensePayerId,
-        type: expenseType,
+        ...payload,
       };
       setState((prev) => ({
         ...prev,
@@ -450,24 +564,40 @@ export default function App() {
     }
 
     setExpenseDesc('');
-    setExpenseAmount('');
+    setExpenseAmountDigits('');
     setExpenseType('general');
+    setCustomParticipantIds([]);
   };
 
   const startEditExpense = (exp) => {
     setEditingExpenseId(exp.id);
     setExpenseDesc(exp.description);
-    setExpenseAmount(String(exp.amount));
+    setExpenseAmountDigits(String(Math.round(exp.amount)));
     setExpensePayerId(exp.payerId);
-    setExpenseType(exp.type);
+    if (exp.type === 'alcohol' && !hasDrinkers) {
+      setExpenseType('general');
+      setCustomParticipantIds([]);
+    } else {
+      setExpenseType(exp.type);
+      if (exp.type === 'custom') {
+        const validIds = state.participants.map((p) => p.id);
+        const initial = Array.isArray(exp.participantIds)
+          ? exp.participantIds.filter((id) => validIds.includes(id))
+          : validIds;
+        setCustomParticipantIds(initial.length > 0 ? initial : validIds);
+      } else {
+        setCustomParticipantIds([]);
+      }
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const cancelEditExpense = () => {
     setEditingExpenseId(null);
     setExpenseDesc('');
-    setExpenseAmount('');
+    setExpenseAmountDigits('');
     setExpenseType('general');
+    setCustomParticipantIds([]);
   };
 
   const removeExpense = (id) => {
@@ -492,6 +622,9 @@ export default function App() {
     const totalAlcohol = expenses
       .filter((e) => e.type === 'alcohol')
       .reduce((acc, e) => acc + e.amount, 0);
+    const totalCustom = expenses
+      .filter((e) => e.type === 'custom')
+      .reduce((acc, e) => acc + e.amount, 0);
 
     const drinkers = participants.filter((p) => p.drinksAlcohol);
     const drinkersCount = drinkers.length;
@@ -508,13 +641,49 @@ export default function App() {
     const costNoAlcohol = generalShare + (alcoholWarning ? alcoholShare : 0);
     const costWithAlcohol = generalShare + alcoholShare;
 
+    const owesMap = {};
+    const paidMap = {};
+    participants.forEach((p) => {
+      owesMap[p.id] = 0;
+      paidMap[p.id] = 0;
+    });
+
+    expenses.forEach((exp) => {
+      if (paidMap[exp.payerId] !== undefined) {
+        paidMap[exp.payerId] += exp.amount;
+      }
+
+      if (exp.type === 'general') {
+        if (n > 0) {
+          const share = exp.amount / n;
+          participants.forEach((p) => {
+            owesMap[p.id] += share;
+          });
+        }
+      } else if (exp.type === 'alcohol') {
+        const targets = drinkersCount > 0 ? drinkers : participants;
+        if (targets.length > 0) {
+          const share = exp.amount / targets.length;
+          targets.forEach((p) => {
+            owesMap[p.id] += share;
+          });
+        }
+      } else if (exp.type === 'custom') {
+        const selectedSet = new Set(exp.participantIds || []);
+        const validTargets = participants.filter((p) => selectedSet.has(p.id));
+        const targets = validTargets.length > 0 ? validTargets : participants;
+        if (targets.length > 0) {
+          const share = exp.amount / targets.length;
+          targets.forEach((p) => {
+            owesMap[p.id] += share;
+          });
+        }
+      }
+    });
+
     const balances = participants.map((p) => {
-      const paid = expenses
-        .filter((e) => e.payerId === p.id)
-        .reduce((acc, e) => acc + e.amount, 0);
-      const owes =
-        generalShare +
-        (p.drinksAlcohol || alcoholWarning ? alcoholShare : 0);
+      const paid = paidMap[p.id] || 0;
+      const owes = owesMap[p.id] || 0;
       return {
         ...p,
         paid,
@@ -523,7 +692,6 @@ export default function App() {
       };
     });
 
-    // Algoritmo greedy de simplificación de deudas (mínima cantidad de transferencias)
     const debtors = balances
       .filter((b) => b.net < -0.5)
       .map((b) => ({ ...b, remaining: -b.net }))
@@ -542,16 +710,18 @@ export default function App() {
       const debtor = debtors[i];
       const creditor = creditors[j];
       const amount = Math.min(debtor.remaining, creditor.remaining);
-      const roundedAmount = Math.round(amount);
+      const finalAmount = state.roundTo100
+        ? Math.round(amount / 100) * 100
+        : Math.round(amount);
 
-      if (roundedAmount > 0) {
+      if (finalAmount > 0) {
         transfers.push({
           fromId: debtor.id,
           fromName: debtor.name,
           toId: creditor.id,
           toName: creditor.name,
           toAlias: creditor.alias,
-          amount: roundedAmount,
+          amount: finalAmount,
         });
       }
 
@@ -566,6 +736,7 @@ export default function App() {
       totalSpent,
       totalGeneral,
       totalAlcohol,
+      totalCustom,
       costNoAlcohol,
       costWithAlcohol,
       drinkersCount,
@@ -573,7 +744,7 @@ export default function App() {
       balances,
       transfers,
     };
-  }, [state.participants, state.expenses]);
+  }, [state.participants, state.expenses, state.roundTo100]);
 
   const shareSummaryWhatsApp = () => {
     if (state.participants.length === 0) {
@@ -587,7 +758,9 @@ export default function App() {
       `💰 *Total gastado:* ${formatARS(settlement.totalSpent)}`,
     ];
 
-    if (settlement.drinkersCount > 0 && settlement.totalAlcohol > 0) {
+    if (settlement.totalCustom > 0) {
+      lines.push('✂️ _Incluye gastos con división personalizada_');
+    } else if (settlement.drinkersCount > 0 && settlement.totalAlcohol > 0) {
       lines.push(
         `🥩 *Sin alcohol:* ${formatARS(settlement.costNoAlcohol)} c/u`,
         `🍻 *Con alcohol:* ${formatARS(settlement.costWithAlcohol)} c/u`
@@ -598,20 +771,80 @@ export default function App() {
 
     lines.push('', '🧾 *Quién puso qué:*');
     settlement.balances.forEach((b) => {
-      lines.push(`• ${b.name}: ${formatARS(b.paid)}`);
+      if (settlement.totalCustom > 0) {
+        lines.push(`• ${b.name}: puso ${formatARS(b.paid)} (le toca ${formatARS(b.owes)})`);
+      } else {
+        lines.push(`• ${b.name}: ${formatARS(b.paid)}`);
+      }
     });
 
-    lines.push('', '💸 *Transferencias para saldar cuentas:*');
+    lines.push(
+      '',
+      `💸 *Transferencias para saldar cuentas${state.roundTo100 ? ' (redondeado a $100)' : ''}:*`
+    );
     if (settlement.transfers.length === 0) {
       lines.push('✨ ¡Están todos a mano! No hay transferencias pendientes.');
     } else {
       settlement.transfers.forEach((t) => {
         const aliasTxt = t.toAlias ? ` (Alias: \`${t.toAlias}\`)` : '';
-        lines.push(`👉 *${t.fromName}* le transfiere *${formatARS(t.amount)}* a *${t.toName}*${aliasTxt}`);
+        lines.push(
+          `👉 *${t.fromName}* le transfiere *${formatARS(t.amount)}* a *${t.toName}*${aliasTxt}`
+        );
       });
     }
 
     copyToClipboard(lines.join('\n'), '¡Resumen copiado para el grupo!');
+  };
+
+  // ==================== HISTORIAL DE JUNTADAS ====================
+  const openSaveHistoryModal = () => {
+    if (state.expenses.length === 0) {
+      showToast('Cargá al menos un gasto antes de guardar', 'error');
+      return;
+    }
+    setHistoryTitle('');
+    setShowSaveHistoryModal(true);
+  };
+
+  const handleSaveToHistory = (e) => {
+    e.preventDefault();
+    const title = historyTitle.trim() || 'Juntada sin título';
+
+    const entry = {
+      id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      dateISO: new Date().toISOString(),
+      totalSpent: settlement.totalSpent,
+      roundTo100: state.roundTo100,
+      participantsCount: state.participants.length,
+      expenses: state.expenses.map((exp) => {
+        const payer = state.participants.find((p) => p.id === exp.payerId);
+        return {
+          id: exp.id,
+          description: exp.description,
+          amount: exp.amount,
+          type: exp.type,
+          payerName: payer?.name || 'Desconocido',
+        };
+      }),
+      transfers: settlement.transfers.map((t) => ({
+        fromName: t.fromName,
+        toName: t.toName,
+        toAlias: t.toAlias,
+        amount: t.amount,
+      })),
+    };
+
+    setHistory((prev) => [entry, ...prev]);
+    setShowSaveHistoryModal(false);
+    setHistoryTitle('');
+    showToast(`"${title}" guardada en el historial`);
+  };
+
+  const deleteHistoryEntry = (id) => {
+    setHistory((prev) => prev.filter((item) => item.id !== id));
+    if (expandedHistoryId === id) setExpandedHistoryId(null);
+    showToast('Juntada eliminada del historial');
   };
 
   // ==================== REINICIAR JUNTADA ====================
@@ -621,7 +854,9 @@ export default function App() {
     setShowResetModal(false);
     setEditingExpenseId(null);
     setExpenseDesc('');
-    setExpenseAmount('');
+    setExpenseAmountDigits('');
+    setExpenseType('general');
+    setCustomParticipantIds([]);
     showToast('Nueva juntada iniciada');
   };
 
@@ -636,29 +871,46 @@ export default function App() {
         {/* Header */}
         <header className="sticky top-0 z-30 bg-[#121417]/95 backdrop-blur-md border-b border-[#2A2E37] px-4 py-3 safe-pt">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-2xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-xl shadow-sm">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-xl shadow-sm shrink-0">
                 🐭
               </div>
-              <div>
-                <h1 className="text-base font-extrabold tracking-tight leading-tight text-[#F3F4F6]">
+              <div className="min-w-0">
+                <h1 className="text-base font-extrabold tracking-tight leading-tight text-[#F3F4F6] truncate">
                   no me robes <span className="text-[#F97316]">ratón</span>
                 </h1>
-                <p className="text-[11px] text-gray-400">
+                <p className="text-[11px] text-gray-400 truncate">
                   Asados sin vueltas • Cuentas claras
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowResetModal(true)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1A1D23] border border-[#2A2E37] text-xs font-semibold text-gray-300 active:scale-95 transition hover:border-[#F97316]/60"
-              title="Nueva Juntada / Reiniciar"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-[#F97316]" />
-              <span>Nueva</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowHistoryModal(true)}
+                className="relative w-9 h-9 rounded-xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-gray-300 active:scale-95 transition hover:border-[#F97316]/60"
+                title="Historial de juntadas"
+                aria-label="Historial de juntadas"
+              >
+                <History className="w-4 h-4 text-[#F97316]" />
+                {history.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#F97316] text-[#121417] text-[10px] font-black flex items-center justify-center">
+                    {history.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowResetModal(true)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1A1D23] border border-[#2A2E37] text-xs font-semibold text-gray-300 active:scale-95 transition hover:border-[#F97316]/60"
+                title="Nueva Juntada / Reiniciar"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[#F97316]" />
+                <span>Nueva</span>
+              </button>
+            </div>
           </div>
         </header>
 
@@ -906,26 +1158,38 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="grid grid-cols-5 gap-2">
+                {/* Descripción + Monto con separador de miles y botón +000 */}
+                <div className="space-y-2">
                   <input
                     type="text"
                     value={expenseDesc}
                     onChange={(e) => setExpenseDesc(e.target.value)}
-                    placeholder="Ej: Carnicería, Escabio..."
-                    className="col-span-3 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-3 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                    placeholder="Ej: Carnicería, Escabio, Hielo..."
+                    className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-3 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
                   />
-                  <div className="col-span-2 relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-gray-400">
-                      $
-                    </span>
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      value={expenseAmount}
-                      onChange={(e) => setExpenseAmount(e.target.value)}
-                      placeholder="0"
-                      className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl pl-7 pr-3 py-3 text-sm font-bold text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
-                    />
+
+                  <div className="flex items-stretch gap-2">
+                    <div className="relative flex-1">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-gray-400">
+                        $
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={formattedAmountDisplay}
+                        onChange={handleAmountChange}
+                        placeholder="0"
+                        className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl pl-7 pr-3 py-3 text-sm font-bold text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316] tabular-nums"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleMultiplyThousand}
+                      className="px-3.5 rounded-xl bg-[#121417] border border-[#2A2E37] text-xs font-extrabold text-[#F97316] hover:border-[#F97316]/60 active:scale-95 transition shrink-0"
+                      title="Multiplicar por 1.000"
+                    >
+                      +000
+                    </button>
                   </div>
                 </div>
 
@@ -958,30 +1222,117 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setExpenseType('general')}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition ${
-                      expenseType === 'general'
-                        ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
-                        : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                    }`}
-                  >
-                    General (todos)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExpenseType('alcohol')}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition flex items-center justify-center gap-1.5 ${
-                      expenseType === 'alcohol'
-                        ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
-                        : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                    }`}
-                  >
-                    <Wine className="w-3.5 h-3.5" />
-                    <span>Solo alcohol</span>
-                  </button>
+                {/* Tipo de división */}
+                <div className="space-y-2">
+                  <label className="text-xs text-gray-400 font-medium">
+                    ¿Cómo se divide este ticket?
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectExpenseType('general')}
+                      className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition ${
+                        expenseType === 'general'
+                          ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                          : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                      }`}
+                    >
+                      Todos
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleSelectExpenseType('alcohol')}
+                      disabled={!hasDrinkers}
+                      className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1 ${
+                        !hasDrinkers
+                          ? 'bg-[#121417]/50 border-[#2A2E37]/50 text-gray-600 cursor-not-allowed'
+                          : expenseType === 'alcohol'
+                            ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                            : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                      }`}
+                    >
+                      <Wine className="w-3 h-3 shrink-0" />
+                      <span>Solo alcohol</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleSelectExpenseType('custom')}
+                      className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1 ${
+                        expenseType === 'custom'
+                          ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                          : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                      }`}
+                    >
+                      <Users className="w-3 h-3 shrink-0" />
+                      <span>Elegir quiénes</span>
+                    </button>
+                  </div>
+
+                  {!hasDrinkers && (
+                    <p className="text-[11px] text-gray-500 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3 h-3 text-[#F97316] shrink-0" />
+                      <span>
+                        "Solo alcohol" deshabilitado porque nadie está marcado como "Toma".
+                      </span>
+                    </p>
+                  )}
+
+                  {expenseType === 'custom' && (
+                    <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-gray-300">
+                          ¿Quiénes participan? ({customParticipantIds.length}/
+                          {state.participants.length})
+                        </span>
+                        {state.participants.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCustomParticipantIds(
+                                customParticipantIds.length === state.participants.length
+                                  ? []
+                                  : state.participants.map((p) => p.id)
+                              )
+                            }
+                            className="text-[11px] font-bold text-[#F97316]"
+                          >
+                            {customParticipantIds.length === state.participants.length
+                              ? 'Desmarcar todos'
+                              : 'Marcar todos'}
+                          </button>
+                        )}
+                      </div>
+
+                      {state.participants.length === 0 ? (
+                        <p className="text-xs text-gray-500">
+                          No hay participantes cargados todavía.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {state.participants.map((p) => {
+                            const checked = customParticipantIds.includes(p.id);
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => toggleCustomParticipant(p.id)}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 transition active:scale-95 ${
+                                  checked
+                                    ? 'bg-[#10B981]/15 border-[#10B981] text-[#10B981]'
+                                    : 'bg-[#1A1D23] border-[#2A2E37] text-gray-500'
+                                }`}
+                              >
+                                {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                                <span>{p.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -1122,26 +1473,48 @@ export default function App() {
                   <div className="space-y-2">
                     {state.expenses.map((exp) => {
                       const payer = state.participants.find((p) => p.id === exp.payerId);
+                      const customNames =
+                        exp.type === 'custom'
+                          ? state.participants
+                              .filter((p) => (exp.participantIds || []).includes(p.id))
+                              .map((p) => p.name)
+                          : [];
+
                       return (
                         <div
                           key={exp.id}
                           className="p-3 rounded-xl bg-[#121417] border border-[#2A2E37] flex items-center justify-between gap-2"
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <p className="text-sm font-bold truncate">{exp.description}</p>
                               <span
                                 className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
                                   exp.type === 'alcohol'
                                     ? 'bg-[#F97316]/15 text-[#F97316]'
-                                    : 'bg-[#2A2E37] text-gray-300'
+                                    : exp.type === 'custom'
+                                      ? 'bg-[#10B981]/15 text-[#10B981]'
+                                      : 'bg-[#2A2E37] text-gray-300'
                                 }`}
                               >
-                                {exp.type === 'alcohol' ? 'Alcohol' : 'Todos'}
+                                {exp.type === 'alcohol'
+                                  ? 'Alcohol'
+                                  : exp.type === 'custom'
+                                    ? `${customNames.length} pers.`
+                                    : 'Todos'}
                               </span>
                             </div>
-                            <p className="text-xs text-gray-400">
-                              Pagó <span className="text-[#F3F4F6] font-semibold">{payer?.name || 'Desconocido'}</span>
+                            <p className="text-xs text-gray-400 truncate">
+                              Pagó{' '}
+                              <span className="text-[#F3F4F6] font-semibold">
+                                {payer?.name || 'Desconocido'}
+                              </span>
+                              {exp.type === 'custom' && customNames.length > 0 && (
+                                <span className="text-gray-500">
+                                  {' '}
+                                  • ({customNames.join(', ')})
+                                </span>
+                              )}
                             </p>
                           </div>
 
@@ -1198,20 +1571,32 @@ export default function App() {
 
                 <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#2A2E37]">
                   <div className="bg-[#121417] border border-[#2A2E37] rounded-xl p-3">
-                    <p className="text-[11px] text-gray-400">No toma alcohol</p>
+                    <p className="text-[11px] text-gray-400">
+                      {settlement.totalCustom > 0 ? 'Base s/ alcohol' : 'No toma alcohol'}
+                    </p>
                     <p className="text-base font-extrabold text-[#F3F4F6] mt-0.5">
                       {formatARS(settlement.costNoAlcohol)}
                     </p>
                   </div>
                   <div className="bg-[#121417] border border-[#2A2E37] rounded-xl p-3">
                     <p className="text-[11px] text-gray-400 flex items-center gap-1">
-                      <Wine className="w-3 h-3 text-[#F97316]" /> Con alcohol
+                      <Wine className="w-3 h-3 text-[#F97316]" />{' '}
+                      {settlement.totalCustom > 0 ? 'Base c/ alcohol' : 'Con alcohol'}
                     </p>
                     <p className="text-base font-extrabold text-[#F97316] mt-0.5">
                       {formatARS(settlement.costWithAlcohol)}
                     </p>
                   </div>
                 </div>
+
+                {settlement.totalCustom > 0 && (
+                  <p className="text-[11px] text-[#10B981] flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Hay gastos personalizados ({formatARS(settlement.totalCustom)}) sumados solo a quienes participaron.
+                    </span>
+                  </p>
+                )}
 
                 {settlement.alcoholWarning && (
                   <div className="p-2.5 rounded-xl bg-[#F97316]/10 border border-[#F97316]/40 flex items-start gap-2 text-xs text-[#F97316]">
@@ -1223,11 +1608,36 @@ export default function App() {
                 )}
               </div>
 
-              {/* Transferencias simplificadas */}
+              {/* Transferencias simplificadas + toggle Redondear a $100 */}
               <div className="space-y-2.5">
-                <h3 className="text-sm font-bold px-1">
-                  Transferencias ({settlement.transfers.length})
-                </h3>
+                <div className="flex items-center justify-between px-1 gap-2">
+                  <h3 className="text-sm font-bold">
+                    Transferencias ({settlement.transfers.length})
+                  </h3>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setState((prev) => ({ ...prev, roundTo100: !prev.roundTo100 }))
+                    }
+                    className="flex items-center gap-2 py-1 px-2 rounded-xl bg-[#1A1D23] border border-[#2A2E37] active:scale-95 transition"
+                  >
+                    <span className="text-[11px] font-semibold text-gray-300">
+                      Redondear a $100
+                    </span>
+                    <div
+                      className={`w-9 h-5 rounded-full p-0.5 transition-colors flex items-center ${
+                        state.roundTo100 ? 'bg-[#F97316]' : 'bg-[#121417] border border-[#2A2E37]'
+                      }`}
+                    >
+                      <div
+                        className={`w-3.5 h-3.5 rounded-full bg-[#F3F4F6] shadow transition-transform ${
+                          state.roundTo100 ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </div>
+                  </button>
+                </div>
 
                 {state.participants.length === 0 || state.expenses.length === 0 ? (
                   <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-6 text-center space-y-2">
@@ -1341,15 +1751,26 @@ export default function App() {
                 </div>
               )}
 
-              {/* Botón principal WhatsApp */}
-              <button
-                type="button"
-                onClick={shareSummaryWhatsApp}
-                className="w-full py-4 px-4 rounded-2xl bg-[#F97316] text-[#121417] font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#F97316]/25 active:scale-[0.98] transition"
-              >
-                <Share2 className="w-5 h-5" />
-                <span>Mandar resumen al grupo (WhatsApp)</span>
-              </button>
+              {/* Acciones finales: WhatsApp + Guardar en historial */}
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={shareSummaryWhatsApp}
+                  className="w-full py-4 px-4 rounded-2xl bg-[#F97316] text-[#121417] font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#F97316]/25 active:scale-[0.98] transition"
+                >
+                  <Share2 className="w-5 h-5" />
+                  <span>Mandar resumen al grupo (WhatsApp)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openSaveHistoryModal}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-[#1A1D23] border border-[#2A2E37] text-[#F3F4F6] font-bold text-sm flex items-center justify-center gap-2 hover:border-[#F97316]/60 active:scale-[0.98] transition"
+                >
+                  <BookmarkPlus className="w-4 h-4 text-[#F97316]" />
+                  <span>Guardar en historial</span>
+                </button>
+              </div>
             </section>
           )}
         </main>
@@ -1384,6 +1805,211 @@ export default function App() {
         </nav>
       </div>
 
+      {/* Modal: Guardar en historial */}
+      {showSaveHistoryModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveToHistory}
+            className="w-full max-w-sm bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#F97316]/15 text-[#F97316] flex items-center justify-center shrink-0">
+                  <BookmarkPlus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-[#F3F4F6]">
+                    Guardar en historial
+                  </h3>
+                  <p className="text-xs text-gray-400">
+                    Total: {formatARS(settlement.totalSpent)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSaveHistoryModal(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-[#F3F4F6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-gray-400 font-medium">
+                Título corto de la juntada
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={historyTitle}
+                onChange={(e) => setHistoryTitle(e.target.value)}
+                placeholder="Ej: Asado viernes"
+                maxLength={45}
+                className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-3 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowSaveHistoryModal(false)}
+                className="py-3 rounded-xl bg-[#121417] border border-[#2A2E37] text-sm font-bold text-gray-300 active:scale-95 transition"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="py-3 rounded-xl bg-[#F97316] text-[#121417] text-sm font-extrabold active:scale-95 transition"
+              >
+                Guardar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Ver historial de juntadas */}
+      {showHistoryModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full max-w-md max-h-[85vh] bg-[#1A1D23] border-t sm:border border-[#2A2E37] rounded-t-3xl sm:rounded-2xl flex flex-col shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#2A2E37]">
+              <div className="flex items-center gap-2.5">
+                <History className="w-5 h-5 text-[#F97316]" />
+                <div>
+                  <h3 className="text-base font-bold text-[#F3F4F6]">
+                    Historial de juntadas
+                  </h3>
+                  <p className="text-[11px] text-gray-400">
+                    {history.length}{' '}
+                    {history.length === 1 ? 'juntada guardada' : 'juntadas guardadas'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHistoryModal(false)}
+                className="p-2 rounded-xl bg-[#121417] border border-[#2A2E37] text-gray-300 active:scale-95"
+                aria-label="Cerrar historial"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {history.length === 0 ? (
+                <div className="text-center py-10 space-y-2">
+                  <p className="text-sm font-semibold text-gray-300">
+                    Todavía no guardaste ninguna juntada
+                  </p>
+                  <p className="text-xs text-gray-400">
+                    Cuando cierres las cuentas, tocá "Guardar en historial" en la pestaña Cuentas.
+                  </p>
+                </div>
+              ) : (
+                history.map((item) => {
+                  const isExpanded = expandedHistoryId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className="bg-[#121417] border border-[#2A2E37] rounded-2xl p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedHistoryId(isExpanded ? null : item.id)
+                          }
+                          className="flex-1 text-left min-w-0"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-sm font-extrabold text-[#F3F4F6] truncate">
+                              {item.title}
+                            </p>
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4 text-gray-400 shrink-0" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-[11px] text-gray-400 mt-0.5">
+                            {formatDateAR(item.dateISO)} • {item.participantsCount} pers.
+                          </p>
+                        </button>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-sm font-black text-[#F97316]">
+                            {formatARS(item.totalSpent)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => deleteHistoryEntry(item.id)}
+                            className="p-2 rounded-lg bg-[#1A1D23] border border-[#2A2E37] text-[#EF4444] active:scale-95"
+                            aria-label="Borrar del historial"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="pt-2.5 border-t border-[#2A2E37] space-y-3 text-xs">
+                          <div className="space-y-1">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                              Gastos ({item.expenses?.length || 0})
+                            </p>
+                            {(item.expenses || []).map((exp, idx) => (
+                              <div
+                                key={`${exp.id || idx}`}
+                                className="flex items-center justify-between text-gray-300"
+                              >
+                                <span className="truncate pr-2">
+                                  {exp.description}{' '}
+                                  <span className="text-gray-500">({exp.payerName})</span>
+                                </span>
+                                <span className="font-bold shrink-0">
+                                  {formatARS(exp.amount)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="space-y-1">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                              Transferencias{item.roundTo100 ? ' (redondeo $100)' : ''}
+                            </p>
+                            {!item.transfers || item.transfers.length === 0 ? (
+                              <p className="text-[#10B981] font-semibold">
+                                Todos a mano, sin transferencias.
+                              </p>
+                            ) : (
+                              item.transfers.map((t, idx) => (
+                                <div
+                                  key={idx}
+                                  className="flex items-center justify-between bg-[#1A1D23] px-2.5 py-1.5 rounded-lg"
+                                >
+                                  <span>
+                                    <strong className="text-[#EF4444]">{t.fromName}</strong> →{' '}
+                                    <strong className="text-[#10B981]">{t.toName}</strong>
+                                  </span>
+                                  <span className="font-extrabold text-[#F97316]">
+                                    {formatARS(t.amount)}
+                                  </span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal de confirmación para Nueva Juntada */}
       {showResetModal && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
@@ -1397,7 +2023,7 @@ export default function App() {
                   ¿Arrancar nueva juntada?
                 </h3>
                 <p className="text-xs text-gray-400">
-                  Se borrarán los gastos y la lista actual para empezar de cero.
+                  Se borrarán los gastos y la lista actual para empezar de cero. Tu historial guardado se mantiene intacto.
                 </p>
               </div>
             </div>
