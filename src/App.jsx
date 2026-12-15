@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createClient } from '@supabase/supabase-js';
 import {
   Calculator,
   Receipt,
@@ -24,7 +25,14 @@ import {
   ChevronUp,
   Sparkles,
   DollarSign,
+  Radio,
+  LogOut,
+  RefreshCw,
 } from 'lucide-react';
+
+const SUPABASE_URL = 'https://ogjtigftztbsrcoshxsa.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_bk4UFGZ-V0BfiaWGYUNcbg_pd8SXfoY';
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const STORAGE_KEY = 'no_me_robes_raton_v1';
 const HISTORY_STORAGE_KEY = 'no_me_robes_raton_history_v1';
@@ -90,6 +98,75 @@ const formatDateAR = (isoString) => {
   }
 };
 
+const getRoomFromURL = () => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('sala');
+    return raw ? raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '') : '';
+  } catch {
+    return '';
+  }
+};
+
+const setRoomInURL = (code) => {
+  try {
+    const url = new URL(window.location.href);
+    if (code) {
+      url.searchParams.set('sala', code);
+    } else {
+      url.searchParams.delete('sala');
+    }
+    window.history.replaceState({}, '', url.toString());
+  } catch {
+    // Ignorar en entornos restringidos
+  }
+};
+
+const generateRoomCode = () => {
+  const num = Math.floor(100 + Math.random() * 900);
+  const letters = Math.random().toString(36).substring(2, 4).toUpperCase();
+  return `RATON-${num}${letters}`;
+};
+
+const extractSyncableData = (fullState) => ({
+  mode: fullState.mode,
+  eventTitle: fullState.eventTitle,
+  isCustomTitle: Boolean(fullState.isCustomTitle),
+  roundTo100: Boolean(fullState.roundTo100),
+  calc: fullState.calc,
+  participants: fullState.participants,
+  expenses: fullState.expenses,
+});
+
+const mergeRemoteData = (prev, remoteData) => {
+  if (!remoteData || typeof remoteData !== 'object') return prev;
+  const mode = remoteData.mode === 'general' ? 'general' : 'asado';
+  const nextActiveTab =
+    mode === 'general' && prev.activeTab === 'calc' ? 'expenses' : prev.activeTab;
+
+  return {
+    ...prev,
+    mode,
+    activeTab: nextActiveTab,
+    eventTitle: remoteData.eventTitle || DEFAULT_TITLES[mode],
+    isCustomTitle: Boolean(remoteData.isCustomTitle),
+    roundTo100: Boolean(remoteData.roundTo100),
+    calc: {
+      ...DEFAULT_STATE.calc,
+      ...(remoteData.calc || {}),
+      options: {
+        ...DEFAULT_STATE.calc.options,
+        ...(remoteData.calc?.options || {}),
+      },
+      checkedItems: remoteData.calc?.checkedItems || {},
+    },
+    participants: Array.isArray(remoteData.participants)
+      ? remoteData.participants
+      : prev.participants,
+    expenses: Array.isArray(remoteData.expenses) ? remoteData.expenses : [],
+  };
+};
+
 export default function App() {
   const [state, setState] = useState(() => {
     try {
@@ -140,6 +217,15 @@ export default function App() {
     }
   });
 
+  // Estado de Sala en Vivo (Supabase Realtime)
+  const [roomId, setRoomId] = useState(() => getRoomFromURL());
+  const [roomStatus, setRoomStatus] = useState('idle'); // 'idle' | 'connecting' | 'connected' | 'syncing' | 'error'
+  const [showRoomModal, setShowRoomModal] = useState(false);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const isRemoteUpdateRef = useRef(false);
+  const isRoomHydratedRef = useRef(false);
+  const syncTimeoutRef = useRef(null);
+
   const [toast, setToast] = useState(null);
   const [showResetModal, setShowResetModal] = useState(false);
   const [resetModeChoice, setResetModeChoice] = useState(state.mode);
@@ -175,13 +261,146 @@ export default function App() {
     [state.participants]
   );
 
+  const showToast = (message, tone = 'success') => {
+    setToast({ message, tone });
+    setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+    }, 2400);
+  };
+
+  // ==================== CONEXIÓN Y REALTIME SUPABASE ====================
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignorar si el almacenamiento está lleno o bloqueado
+    if (!roomId) {
+      setRoomStatus('idle');
+      isRoomHydratedRef.current = false;
+      return;
     }
-  }, [state]);
+
+    let cancelled = false;
+    isRoomHydratedRef.current = false;
+    setRoomStatus('connecting');
+
+    const initAndSubscribe = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('juntadas')
+          .select('data')
+          .eq('id', roomId)
+          .maybeSingle();
+
+        if (cancelled) return;
+        if (error) throw error;
+
+        if (data?.data) {
+          isRemoteUpdateRef.current = true;
+          setState((prev) => mergeRemoteData(prev, data.data));
+          setTitleDraft(data.data.eventTitle || DEFAULT_TITLES[data.data.mode || 'asado']);
+        } else {
+          const payload = extractSyncableData(state);
+          const { error: insertErr } = await supabase.from('juntadas').upsert({
+            id: roomId,
+            data: payload,
+            updated_at: new Date().toISOString(),
+          });
+          if (insertErr) throw insertErr;
+        }
+
+        if (!cancelled) {
+          isRoomHydratedRef.current = true;
+          setRoomStatus('connected');
+        }
+      } catch (err) {
+        console.error('Error conectando sala:', err);
+        if (!cancelled) {
+          setRoomStatus('error');
+          showToast('Error al conectar con la sala en vivo', 'error');
+        }
+      }
+    };
+
+    initAndSubscribe();
+
+    const channel = supabase
+      .channel(`sala-${roomId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'juntadas',
+          filter: `id=eq.${roomId}`,
+        },
+        (payload) => {
+          const incoming = payload.new?.data;
+          if (!incoming) return;
+          isRemoteUpdateRef.current = true;
+          setState((prev) => mergeRemoteData(prev, incoming));
+          setTitleDraft((prevDraft) => incoming.eventTitle || prevDraft);
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED' && isRoomHydratedRef.current) {
+          setRoomStatus('connected');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      supabase.removeChannel(channel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomId]);
+
+  // Guardado local y sincronización hacia Supabase
+  useEffect(() => {
+    if (!roomId) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {
+        // Ignorar si el almacenamiento está lleno o bloqueado
+      }
+      return;
+    }
+
+    if (!isRoomHydratedRef.current) return;
+
+    if (isRemoteUpdateRef.current) {
+      isRemoteUpdateRef.current = false;
+      return;
+    }
+
+    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+    setRoomStatus('syncing');
+
+    syncTimeoutRef.current = setTimeout(async () => {
+      try {
+        const { error } = await supabase.from('juntadas').upsert({
+          id: roomId,
+          data: extractSyncableData(state),
+          updated_at: new Date().toISOString(),
+        });
+        if (error) throw error;
+        setRoomStatus('connected');
+      } catch (err) {
+        console.error('Error sincronizando sala:', err);
+        setRoomStatus('error');
+      }
+    }, 320);
+
+    return () => {
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+    };
+  }, [
+    roomId,
+    state.mode,
+    state.eventTitle,
+    state.isCustomTitle,
+    state.roundTo100,
+    state.calc,
+    state.participants,
+    state.expenses,
+  ]);
 
   useEffect(() => {
     try {
@@ -213,13 +432,6 @@ export default function App() {
     setCustomParticipantIds((prev) => prev.filter((id) => validIds.has(id)));
   }, [state.participants]);
 
-  const showToast = (message, tone = 'success') => {
-    setToast({ message, tone });
-    setTimeout(() => {
-      setToast((prev) => (prev?.message === message ? null : prev));
-    }, 2400);
-  };
-
   const copyToClipboard = async (text, feedback = '¡Copiado al portapapeles!') => {
     try {
       await navigator.clipboard.writeText(text);
@@ -235,6 +447,101 @@ export default function App() {
       document.body.removeChild(textarea);
       showToast(feedback, 'success');
     }
+  };
+
+  // ==================== ACCIONES DE SALA EN VIVO ====================
+  const getRoomShareURL = (code = roomId) => {
+    try {
+      const url = new URL(window.location.origin + window.location.pathname);
+      if (code) url.searchParams.set('sala', code);
+      return url.toString();
+    } catch {
+      return `https://nomerobesraton.vercel.app/?sala=${code}`;
+    }
+  };
+
+  const handleCreateRoom = async () => {
+    const newCode = generateRoomCode();
+    setRoomStatus('connecting');
+    try {
+      const { error } = await supabase.from('juntadas').upsert({
+        id: newCode,
+        data: extractSyncableData(state),
+        updated_at: new Date().toISOString(),
+      });
+      if (error) throw error;
+
+      setRoomInURL(newCode);
+      setRoomId(newCode);
+      const shareUrl = getRoomShareURL(newCode);
+      copyToClipboard(
+        shareUrl,
+        `¡Sala ${newCode} creada y link copiado!`
+      );
+    } catch (err) {
+      console.error('Error creando sala:', err);
+      setRoomStatus('error');
+      showToast('No se pudo crear la sala. Revisá tu conexión.', 'error');
+    }
+  };
+
+  const handleJoinRoom = (e) => {
+    e.preventDefault();
+    const cleaned = joinCodeInput
+      .trim()
+      .toUpperCase()
+      .replace(/.*SALA=/, '')
+      .replace(/[^A-Z0-9-]/g, '');
+
+    if (!cleaned || cleaned.length < 4) {
+      showToast('Ingresá un código de sala válido (ej: RATON-123AB)', 'error');
+      return;
+    }
+
+    setRoomInURL(cleaned);
+    setRoomId(cleaned);
+    setJoinCodeInput('');
+    setShowRoomModal(false);
+    showToast(`Conectando a sala ${cleaned}...`);
+  };
+
+  const handleForceRefreshRoom = async () => {
+    if (!roomId) return;
+    setRoomStatus('syncing');
+    try {
+      const { data, error } = await supabase
+        .from('juntadas')
+        .select('data')
+        .eq('id', roomId)
+        .maybeSingle();
+      if (error) throw error;
+      if (data?.data) {
+        isRemoteUpdateRef.current = true;
+        setState((prev) => mergeRemoteData(prev, data.data));
+        showToast('Sala actualizada');
+      }
+      setRoomStatus('connected');
+    } catch {
+      setRoomStatus('error');
+      showToast('Error al actualizar', 'error');
+    }
+  };
+
+  const handleLeaveRoom = () => {
+    setRoomInURL('');
+    setRoomId('');
+    setRoomStatus('idle');
+    setShowRoomModal(false);
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        setState((prev) => ({ ...prev, ...parsed }));
+      }
+    } catch {
+      // Mantener estado actual si no hay local
+    }
+    showToast('Saliste de la sala compartida');
   };
 
   // ==================== MODO Y TÍTULO DE ACTIVIDAD ====================
@@ -468,6 +775,10 @@ export default function App() {
       '',
       '🔥 ¡Avísenme quién compra qué y carguen los tickets!',
     ];
+
+    if (roomId) {
+      lines.push('', `📲 Cargá tus gastos en vivo acá: ${getRoomShareURL(roomId)}`);
+    }
 
     copyToClipboard(lines.join('\n'), '¡Lista copiada para WhatsApp!');
   };
@@ -995,6 +1306,10 @@ export default function App() {
       });
     }
 
+    if (roomId) {
+      lines.push('', `📲 Link de la sala en vivo: ${getRoomShareURL(roomId)}`);
+    }
+
     copyToClipboard(lines.join('\n'), '¡Resumen copiado para el grupo!');
   };
 
@@ -1068,7 +1383,9 @@ export default function App() {
     setState(nextState);
     setTitleDraft(DEFAULT_TITLES[nextMode]);
     setIsEditingTitle(false);
-    localStorage.removeItem(STORAGE_KEY);
+    if (!roomId) {
+      localStorage.removeItem(STORAGE_KEY);
+    }
     setShowResetModal(false);
     setEditingExpenseId(null);
     setExpenseDesc('');
@@ -1103,12 +1420,12 @@ export default function App() {
         {/* Header */}
         <header className="sticky top-0 z-30 bg-[#121417]/95 backdrop-blur-md border-b border-[#2A2E37] px-4 py-3 space-y-2.5 safe-pt">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-xl shadow-sm shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-9 h-9 rounded-2xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-lg shadow-sm shrink-0">
                 🐭
               </div>
               <div className="min-w-0">
-                <h1 className="text-sm font-extrabold tracking-tight leading-tight text-[#F3F4F6] truncate">
+                <h1 className="text-xs font-extrabold tracking-tight leading-tight text-[#F3F4F6] truncate">
                   no me robes <span className="text-[#F97316]">ratón</span>
                 </h1>
 
@@ -1122,7 +1439,7 @@ export default function App() {
                       onBlur={() => saveTitle()}
                       maxLength={35}
                       placeholder={DEFAULT_TITLES[state.mode]}
-                      className="bg-[#1A1D23] border border-[#F97316] rounded-lg px-2 py-0.5 text-xs font-bold text-[#F3F4F6] w-36 focus:outline-none"
+                      className="bg-[#1A1D23] border border-[#F97316] rounded-lg px-2 py-0.5 text-xs font-bold text-[#F3F4F6] w-32 focus:outline-none"
                     />
                   </form>
                 ) : (
@@ -1140,6 +1457,33 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {/* Botón Sala en Vivo */}
+              <button
+                type="button"
+                onClick={() => setShowRoomModal(true)}
+                className={`flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-[11px] font-extrabold active:scale-95 transition ${
+                  roomId
+                    ? roomStatus === 'error'
+                      ? 'bg-[#EF4444]/15 border-[#EF4444]/50 text-[#EF4444]'
+                      : 'bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]'
+                    : 'bg-[#1A1D23] border-[#2A2E37] text-gray-300 hover:border-[#F97316]/60'
+                }`}
+                title="Sala compartida en tiempo real"
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    roomId
+                      ? roomStatus === 'error'
+                        ? 'bg-[#EF4444]'
+                        : roomStatus === 'syncing' || roomStatus === 'connecting'
+                          ? 'bg-[#F97316] animate-pulse'
+                          : 'bg-[#10B981] animate-pulse'
+                      : 'bg-gray-500'
+                  }`}
+                />
+                <span>{roomId ? roomId : 'En vivo'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setShowHistoryModal(true)}
@@ -1158,11 +1502,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={openResetModal}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1A1D23] border border-[#2A2E37] text-xs font-semibold text-gray-300 active:scale-95 transition hover:border-[#F97316]/60"
+                className="w-9 h-9 rounded-xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-gray-300 active:scale-95 transition hover:border-[#F97316]/60"
                 title="Nueva Juntada / Reiniciar"
+                aria-label="Nueva Juntada"
               >
-                <RotateCcw className="w-3.5 h-3.5 text-[#F97316]" />
-                <span>Nueva</span>
+                <RotateCcw className="w-4 h-4 text-[#F97316]" />
               </button>
             </div>
           </div>
@@ -2238,6 +2582,139 @@ export default function App() {
           </div>
         </nav>
       </div>
+
+      {/* Modal: Sala Compartida en Tiempo Real */}
+      {showRoomModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#10B981]/15 text-[#10B981] flex items-center justify-center shrink-0">
+                  <Radio className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-[#F3F4F6]">
+                    Sala en tiempo real
+                  </h3>
+                  <p className="text-xs text-gray-400">
+                    Todos cargan gastos desde su celu
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRoomModal(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-[#F3F4F6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {roomId ? (
+              <div className="space-y-3">
+                <div className="p-3.5 rounded-xl bg-[#121417] border border-[#10B981]/40 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] uppercase tracking-wider text-gray-400 font-bold">
+                      Código de sala activo
+                    </span>
+                    <span className="text-[11px] font-bold text-[#10B981]">
+                      {roomStatus === 'syncing'
+                        ? 'Guardando...'
+                        : roomStatus === 'error'
+                          ? 'Error de red'
+                          : '● Sincronizado'}
+                    </span>
+                  </div>
+                  <p className="text-xl font-black tracking-wider text-[#F3F4F6] font-mono">
+                    {roomId}
+                  </p>
+                  <p className="text-[11px] text-gray-400 break-all">
+                    {getRoomShareURL(roomId)}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyToClipboard(
+                      getRoomShareURL(roomId),
+                      '¡Link de sala copiado! Mandalo al grupo'
+                    )
+                  }
+                  className="w-full py-3.5 px-4 rounded-xl bg-[#F97316] text-[#121417] font-extrabold text-sm flex items-center justify-center gap-2 active:scale-95 transition"
+                >
+                  <Copy className="w-4 h-4" />
+                  <span>Copiar link para invitar</span>
+                </button>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleForceRefreshRoom}
+                    className="py-2.5 px-3 rounded-xl bg-[#121417] border border-[#2A2E37] text-xs font-bold text-gray-200 flex items-center justify-center gap-1.5 active:scale-95 transition"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-[#F97316]" />
+                    <span>Sincronizar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLeaveRoom}
+                    className="py-2.5 px-3 rounded-xl bg-[#121417] border border-[#EF4444]/40 text-xs font-bold text-[#EF4444] flex items-center justify-center gap-1.5 active:scale-95 transition"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Salir de sala</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <p className="text-xs text-gray-300 leading-relaxed">
+                    Creá una sala compartida con los participantes y gastos que ya tenés cargados acá y pasales el link por WhatsApp.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleCreateRoom}
+                    disabled={roomStatus === 'connecting'}
+                    className="w-full py-3.5 px-4 rounded-xl bg-[#F97316] text-[#121417] font-extrabold text-sm flex items-center justify-center gap-2 active:scale-95 transition disabled:opacity-60"
+                  >
+                    <Radio className="w-4 h-4" />
+                    <span>
+                      {roomStatus === 'connecting'
+                        ? 'Creando sala...'
+                        : 'Crear sala compartida'}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="relative flex items-center justify-center">
+                  <div className="border-t border-[#2A2E37] w-full" />
+                  <span className="bg-[#1A1D23] px-2 text-[11px] text-gray-500 uppercase font-bold">
+                    o unite a una
+                  </span>
+                  <div className="border-t border-[#2A2E37] w-full" />
+                </div>
+
+                <form onSubmit={handleJoinRoom} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={joinCodeInput}
+                    onChange={(e) => setJoinCodeInput(e.target.value)}
+                    placeholder="Ej: RATON-482AB"
+                    className="flex-1 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm font-mono uppercase text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
+                  >
+                    Entrar
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Modal: Guardar en historial */}
       {showSaveHistoryModal && (
