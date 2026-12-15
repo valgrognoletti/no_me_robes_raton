@@ -1,3 +1,5 @@
+
+```jsx
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calculator,
@@ -22,13 +24,23 @@ import {
   BookmarkPlus,
   ChevronDown,
   ChevronUp,
+  Sparkles,
+  DollarSign,
 } from 'lucide-react';
 
 const STORAGE_KEY = 'no_me_robes_raton_v1';
 const HISTORY_STORAGE_KEY = 'no_me_robes_raton_history_v1';
 
+const DEFAULT_TITLES = {
+  asado: 'Asado',
+  general: 'Juntada / Viaje',
+};
+
 const DEFAULT_STATE = {
-  activeTab: 'calc',
+  mode: 'asado', // 'asado' | 'general'
+  eventTitle: 'Asado',
+  isCustomTitle: false,
+  activeTab: 'calc', // 'calc' | 'expenses' | 'summary'
   roundTo100: false,
   calc: {
     adultsNormal: 4,
@@ -56,6 +68,11 @@ const formatARS = (amount) => {
   return '$' + rounded.toLocaleString('es-AR');
 };
 
+const formatDigitsES = (digits) => {
+  if (!digits) return '';
+  return Number(digits).toLocaleString('es-AR');
+};
+
 const roundQty = (num, decimals = 1) => {
   const factor = Math.pow(10, decimals);
   return Math.round(num * factor) / factor;
@@ -81,9 +98,19 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (!saved) return DEFAULT_STATE;
       const parsed = JSON.parse(saved);
+      const mode = parsed.mode === 'general' ? 'general' : 'asado';
+      const activeTab =
+        mode === 'general' && parsed.activeTab === 'calc'
+          ? 'expenses'
+          : parsed.activeTab || (mode === 'general' ? 'expenses' : 'calc');
+
       return {
         ...DEFAULT_STATE,
         ...parsed,
+        mode,
+        activeTab,
+        eventTitle: parsed.eventTitle || DEFAULT_TITLES[mode],
+        isCustomTitle: Boolean(parsed.isCustomTitle),
         roundTo100: Boolean(parsed.roundTo100),
         calc: {
           ...DEFAULT_STATE.calc,
@@ -117,12 +144,17 @@ export default function App() {
 
   const [toast, setToast] = useState(null);
   const [showResetModal, setShowResetModal] = useState(false);
+  const [resetModeChoice, setResetModeChoice] = useState(state.mode);
   const [showSaveHistoryModal, setShowSaveHistoryModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [historyTitle, setHistoryTitle] = useState('');
   const [expandedHistoryId, setExpandedHistoryId] = useState(null);
 
-  // Estados locales de formularios (Pestaña 2)
+  // Edición de título de actividad
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(state.eventTitle);
+
+  // Estados locales de formularios (Pestaña Gastos)
   const [newName, setNewName] = useState('');
   const [newAlias, setNewAlias] = useState('');
   const [newDrinks, setNewDrinks] = useState(true);
@@ -134,6 +166,8 @@ export default function App() {
   const [expensePayerId, setExpensePayerId] = useState('');
   const [expenseType, setExpenseType] = useState('general'); // 'general' | 'alcohol' | 'custom'
   const [customParticipantIds, setCustomParticipantIds] = useState([]);
+  const [customSplitMode, setCustomSplitMode] = useState('equal'); // 'equal' | 'exact'
+  const [exactAmountsDigits, setExactAmountsDigits] = useState({});
   const [editingExpenseId, setEditingExpenseId] = useState(null);
 
   const expenseFormRef = useRef(null);
@@ -170,14 +204,12 @@ export default function App() {
     }
   }, [state.participants, expensePayerId]);
 
-  // Protección lógica: si nadie toma alcohol, evitar dejar seleccionada la opción "Solo alcohol"
   useEffect(() => {
-    if (!hasDrinkers && expenseType === 'alcohol') {
+    if ((!hasDrinkers || state.mode === 'general') && expenseType === 'alcohol') {
       setExpenseType('general');
     }
-  }, [hasDrinkers, expenseType]);
+  }, [hasDrinkers, state.mode, expenseType]);
 
-  // Sincronizar participantes válidos si se edita o borra alguno en modo custom
   useEffect(() => {
     const validIds = new Set(state.participants.map((p) => p.id));
     setCustomParticipantIds((prev) => prev.filter((id) => validIds.has(id)));
@@ -207,7 +239,57 @@ export default function App() {
     }
   };
 
-  // ==================== LÓGICA PESTAÑA 1: CALCULADORA ====================
+  // ==================== MODO Y TÍTULO DE ACTIVIDAD ====================
+  const handleModeSwitch = (nextMode) => {
+    if (nextMode === state.mode) return;
+    setState((prev) => {
+      const nextActiveTab =
+        nextMode === 'general' && prev.activeTab === 'calc'
+          ? 'expenses'
+          : prev.activeTab;
+      const nextTitle = prev.isCustomTitle
+        ? prev.eventTitle
+        : DEFAULT_TITLES[nextMode];
+      return {
+        ...prev,
+        mode: nextMode,
+        activeTab: nextActiveTab,
+        eventTitle: nextTitle,
+      };
+    });
+    if (!state.isCustomTitle) {
+      setTitleDraft(DEFAULT_TITLES[nextMode]);
+    }
+  };
+
+  const startEditingTitle = () => {
+    setTitleDraft(state.eventTitle);
+    setIsEditingTitle(true);
+  };
+
+  const saveTitle = (e) => {
+    if (e) e.preventDefault();
+    const trimmed = titleDraft.trim();
+    if (!trimmed) {
+      setState((prev) => ({
+        ...prev,
+        eventTitle: DEFAULT_TITLES[prev.mode],
+        isCustomTitle: false,
+      }));
+      setTitleDraft(DEFAULT_TITLES[state.mode]);
+    } else {
+      const isDefault =
+        trimmed === DEFAULT_TITLES.asado || trimmed === DEFAULT_TITLES.general;
+      setState((prev) => ({
+        ...prev,
+        eventTitle: trimmed,
+        isCustomTitle: !isDefault,
+      }));
+    }
+    setIsEditingTitle(false);
+  };
+
+  // ==================== LÓGICA PESTAÑA 1: CALCULADORA (MODO ASADO) ====================
   const shoppingList = useMemo(() => {
     const { adultsNormal, adultsBig, kids, options } = state.calc;
     const totalAdults = adultsNormal + adultsBig;
@@ -378,7 +460,7 @@ export default function App() {
     }
 
     const lines = [
-      '🐭 *no me robes ratón - Lista de compras*',
+      `🐭 *no me robes ratón — ${state.eventTitle} (Lista de compras)*`,
       `👥 Somos *${total}* (${adultsNormal} normales, ${adultsBig} buen comer, ${kids} niños)`,
       '',
       ...shoppingList.map((item) => {
@@ -393,10 +475,17 @@ export default function App() {
   };
 
   // ==================== LÓGICA PESTAÑA 2: GASTOS ====================
-  const formattedAmountDisplay = useMemo(() => {
-    if (!expenseAmountDigits) return '';
-    return Number(expenseAmountDigits).toLocaleString('es-AR');
-  }, [expenseAmountDigits]);
+  const formattedAmountDisplay = useMemo(
+    () => formatDigitsES(expenseAmountDigits),
+    [expenseAmountDigits]
+  );
+
+  const exactAmountsSum = useMemo(() => {
+    return state.participants.reduce(
+      (sum, p) => sum + Number(exactAmountsDigits[p.id] || 0),
+      0
+    );
+  }, [state.participants, exactAmountsDigits]);
 
   const handleAmountChange = (e) => {
     const digits = e.target.value.replace(/\D/g, '').slice(0, 11);
@@ -411,6 +500,15 @@ export default function App() {
     }
     const next = String(Number(expenseAmountDigits) * 1000).slice(0, 11);
     setExpenseAmountDigits(next);
+  };
+
+  const handleExactAmountChange = (participantId, rawValue) => {
+    const digits = rawValue.replace(/\D/g, '').slice(0, 11);
+    const cleaned = digits.replace(/^0+/, '');
+    setExactAmountsDigits((prev) => ({
+      ...prev,
+      [participantId]: cleaned,
+    }));
   };
 
   const handleSelectExpenseType = (nextType) => {
@@ -450,7 +548,7 @@ export default function App() {
     const newPerson = {
       id: `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: trimmed,
-      drinksAlcohol: newDrinks,
+      drinksAlcohol: state.mode === 'asado' ? newDrinks : false,
       alias: newAlias.trim(),
     };
 
@@ -459,7 +557,7 @@ export default function App() {
       participants: [...prev.participants, newPerson],
     }));
 
-    if (expenseType === 'custom') {
+    if (expenseType === 'custom' && customSplitMode === 'equal') {
       setCustomParticipantIds((prev) => [...prev, newPerson.id]);
     }
 
@@ -491,11 +589,19 @@ export default function App() {
   };
 
   const removeParticipant = (id) => {
-    const hasExpenses = state.expenses.some((exp) => exp.payerId === id);
-    if (hasExpenses) {
-      showToast('Borrá o reasigná sus gastos antes de eliminarlo', 'error');
+    const isPayer = state.expenses.some((exp) => exp.payerId === id);
+    const hasExactShare = state.expenses.some(
+      (exp) =>
+        exp.type === 'custom' &&
+        exp.splitMode === 'exact' &&
+        Number(exp.exactAmounts?.[id] || 0) > 0
+    );
+
+    if (isPayer || hasExactShare) {
+      showToast('Borrá o editá sus gastos antes de eliminarlo', 'error');
       return;
     }
+
     setState((prev) => ({
       ...prev,
       participants: prev.participants.filter((p) => p.id !== id),
@@ -513,14 +619,10 @@ export default function App() {
   const handleSaveExpense = (e) => {
     e.preventDefault();
     const desc = expenseDesc.trim();
-    const cleanAmount = Number(expenseAmountDigits);
+    let cleanAmount = Number(expenseAmountDigits);
 
     if (!desc) {
       showToast('Falta la descripción del gasto', 'error');
-      return;
-    }
-    if (!cleanAmount || cleanAmount <= 0) {
-      showToast('Ingresá un monto válido mayor a 0', 'error');
       return;
     }
     if (!expensePayerId) {
@@ -531,9 +633,55 @@ export default function App() {
       showToast('Nadie está marcado como "Toma alcohol"', 'error');
       return;
     }
-    if (expenseType === 'custom' && customParticipantIds.length === 0) {
-      showToast('Elegí al menos 1 participante para dividir este gasto', 'error');
-      return;
+
+    if (expenseType === 'custom' && customSplitMode === 'exact') {
+      if (exactAmountsSum <= 0) {
+        showToast('Ingresá al menos un monto por persona', 'error');
+        return;
+      }
+      if (!cleanAmount) {
+        cleanAmount = exactAmountsSum;
+      } else if (Math.round(cleanAmount) !== Math.round(exactAmountsSum)) {
+        showToast(
+          `La suma por persona (${formatARS(exactAmountsSum)}) debe coincidir con ${formatARS(cleanAmount)}`,
+          'error'
+        );
+        return;
+      }
+    } else {
+      if (!cleanAmount || cleanAmount <= 0) {
+        showToast('Ingresá un monto válido mayor a 0', 'error');
+        return;
+      }
+      if (expenseType === 'custom' && customParticipantIds.length === 0) {
+        showToast('Elegí al menos 1 participante para dividir este gasto', 'error');
+        return;
+      }
+    }
+
+    let customPayload = {};
+    if (expenseType === 'custom') {
+      if (customSplitMode === 'exact') {
+        const cleanExact = {};
+        const involvedIds = [];
+        state.participants.forEach((p) => {
+          const val = Math.round(Number(exactAmountsDigits[p.id] || 0));
+          if (val > 0) {
+            cleanExact[p.id] = val;
+            involvedIds.push(p.id);
+          }
+        });
+        customPayload = {
+          splitMode: 'exact',
+          exactAmounts: cleanExact,
+          participantIds: involvedIds,
+        };
+      } else {
+        customPayload = {
+          splitMode: 'equal',
+          participantIds: customParticipantIds,
+        };
+      }
     }
 
     const payload = {
@@ -541,7 +689,7 @@ export default function App() {
       amount: Math.round(cleanAmount),
       payerId: expensePayerId,
       type: expenseType,
-      ...(expenseType === 'custom' ? { participantIds: customParticipantIds } : {}),
+      ...customPayload,
     };
 
     if (editingExpenseId) {
@@ -568,7 +716,9 @@ export default function App() {
     setExpenseDesc('');
     setExpenseAmountDigits('');
     setExpenseType('general');
+    setCustomSplitMode('equal');
     setCustomParticipantIds([]);
+    setExactAmountsDigits({});
   };
 
   const startEditExpense = (exp) => {
@@ -576,19 +726,36 @@ export default function App() {
     setExpenseDesc(exp.description);
     setExpenseAmountDigits(String(Math.round(exp.amount)));
     setExpensePayerId(exp.payerId);
-    if (exp.type === 'alcohol' && !hasDrinkers) {
+    if (exp.type === 'alcohol' && (!hasDrinkers || state.mode === 'general')) {
       setExpenseType('general');
+      setCustomSplitMode('equal');
       setCustomParticipantIds([]);
+      setExactAmountsDigits({});
     } else {
       setExpenseType(exp.type);
       if (exp.type === 'custom') {
         const validIds = state.participants.map((p) => p.id);
-        const initial = Array.isArray(exp.participantIds)
-          ? exp.participantIds.filter((id) => validIds.includes(id))
-          : validIds;
-        setCustomParticipantIds(initial.length > 0 ? initial : validIds);
+        if (exp.splitMode === 'exact' && exp.exactAmounts) {
+          setCustomSplitMode('exact');
+          const nextExact = {};
+          validIds.forEach((id) => {
+            const val = Number(exp.exactAmounts[id] || 0);
+            if (val > 0) nextExact[id] = String(Math.round(val));
+          });
+          setExactAmountsDigits(nextExact);
+          setCustomParticipantIds(validIds);
+        } else {
+          setCustomSplitMode('equal');
+          setExactAmountsDigits({});
+          const initial = Array.isArray(exp.participantIds)
+            ? exp.participantIds.filter((id) => validIds.includes(id))
+            : validIds;
+          setCustomParticipantIds(initial.length > 0 ? initial : validIds);
+        }
       } else {
+        setCustomSplitMode('equal');
         setCustomParticipantIds([]);
+        setExactAmountsDigits({});
       }
     }
     expenseFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -599,7 +766,9 @@ export default function App() {
     setExpenseDesc('');
     setExpenseAmountDigits('');
     setExpenseType('general');
+    setCustomSplitMode('equal');
     setCustomParticipantIds([]);
+    setExactAmountsDigits({});
   };
 
   const removeExpense = (id) => {
@@ -671,14 +840,31 @@ export default function App() {
           });
         }
       } else if (exp.type === 'custom') {
-        const selectedSet = new Set(exp.participantIds || []);
-        const validTargets = participants.filter((p) => selectedSet.has(p.id));
-        const targets = validTargets.length > 0 ? validTargets : participants;
-        if (targets.length > 0) {
-          const share = exp.amount / targets.length;
-          targets.forEach((p) => {
-            owesMap[p.id] += share;
+        if (exp.splitMode === 'exact' && exp.exactAmounts) {
+          let assignedSum = 0;
+          participants.forEach((p) => {
+            const val = Number(exp.exactAmounts[p.id] || 0);
+            if (val > 0) {
+              owesMap[p.id] += val;
+              assignedSum += val;
+            }
           });
+          if (assignedSum === 0 && n > 0) {
+            const share = exp.amount / n;
+            participants.forEach((p) => {
+              owesMap[p.id] += share;
+            });
+          }
+        } else {
+          const selectedSet = new Set(exp.participantIds || []);
+          const validTargets = participants.filter((p) => selectedSet.has(p.id));
+          const targets = validTargets.length > 0 ? validTargets : participants;
+          if (targets.length > 0) {
+            const share = exp.amount / targets.length;
+            targets.forEach((p) => {
+              owesMap[p.id] += share;
+            });
+          }
         }
       }
     });
@@ -759,15 +945,20 @@ export default function App() {
       return;
     }
 
+    const titleText = state.eventTitle || DEFAULT_TITLES[state.mode];
     const lines = [
-      '🐭 *no me robes ratón - Resumen de la juntada*',
+      `🐭 *no me robes ratón — ${titleText}*`,
       '',
       `💰 *Total gastado:* ${formatARS(settlement.totalSpent)}`,
     ];
 
     if (settlement.totalCustom > 0) {
       lines.push('✂️ _Incluye gastos con división personalizada_');
-    } else if (settlement.drinkersCount > 0 && settlement.totalAlcohol > 0) {
+    } else if (
+      state.mode === 'asado' &&
+      settlement.drinkersCount > 0 &&
+      settlement.totalAlcohol > 0
+    ) {
       lines.push(
         `🥩 *Sin alcohol:* ${formatARS(settlement.costNoAlcohol)} c/u`,
         `🍻 *Con alcohol:* ${formatARS(settlement.costWithAlcohol)} c/u`
@@ -815,17 +1006,18 @@ export default function App() {
       showToast('Cargá al menos un gasto antes de guardar', 'error');
       return;
     }
-    setHistoryTitle('');
+    setHistoryTitle(state.eventTitle || DEFAULT_TITLES[state.mode]);
     setShowSaveHistoryModal(true);
   };
 
   const handleSaveToHistory = (e) => {
     e.preventDefault();
-    const title = historyTitle.trim() || 'Juntada sin título';
+    const title = historyTitle.trim() || state.eventTitle || 'Juntada sin título';
 
     const entry = {
       id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title,
+      mode: state.mode,
       dateISO: new Date().toISOString(),
       totalSpent: settlement.totalSpent,
       roundTo100: state.roundTo100,
@@ -861,40 +1053,91 @@ export default function App() {
   };
 
   // ==================== REINICIAR JUNTADA ====================
+  const openResetModal = () => {
+    setResetModeChoice(state.mode);
+    setShowResetModal(true);
+  };
+
   const confirmReset = () => {
-    setState(DEFAULT_STATE);
+    const nextMode = resetModeChoice === 'general' ? 'general' : 'asado';
+    const nextState = {
+      ...DEFAULT_STATE,
+      mode: nextMode,
+      eventTitle: DEFAULT_TITLES[nextMode],
+      isCustomTitle: false,
+      activeTab: nextMode === 'general' ? 'expenses' : 'calc',
+    };
+    setState(nextState);
+    setTitleDraft(DEFAULT_TITLES[nextMode]);
+    setIsEditingTitle(false);
     localStorage.removeItem(STORAGE_KEY);
     setShowResetModal(false);
     setEditingExpenseId(null);
     setExpenseDesc('');
     setExpenseAmountDigits('');
     setExpenseType('general');
+    setCustomSplitMode('equal');
     setCustomParticipantIds([]);
-    showToast('Nueva juntada iniciada');
+    setExactAmountsDigits({});
+    showToast(`Nueva juntada (${nextMode === 'asado' ? 'Asado' : 'General'}) iniciada`);
   };
 
   const completedCount = shoppingList.filter(
     (item) => state.calc.checkedItems[item.id]
   ).length;
 
+  const navTabs =
+    state.mode === 'asado'
+      ? [
+          { id: 'calc', label: 'Calculadora', icon: Calculator },
+          { id: 'expenses', label: 'Gastos', icon: Receipt },
+          { id: 'summary', label: 'Cuentas', icon: Scale },
+        ]
+      : [
+          { id: 'expenses', label: 'Gastos', icon: Receipt },
+          { id: 'summary', label: 'Cuentas', icon: Scale },
+        ];
+
   return (
     <div className="min-h-screen bg-[#121417] text-[#F3F4F6] flex flex-col items-center">
       {/* Contenedor ancho máximo tipo app móvil */}
       <div className="w-full max-w-md min-h-screen flex flex-col relative pb-24">
         {/* Header */}
-        <header className="sticky top-0 z-30 bg-[#121417]/95 backdrop-blur-md border-b border-[#2A2E37] px-4 py-3 safe-pt">
+        <header className="sticky top-0 z-30 bg-[#121417]/95 backdrop-blur-md border-b border-[#2A2E37] px-4 py-3 space-y-2.5 safe-pt">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-10 h-10 rounded-2xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-xl shadow-sm shrink-0">
                 🐭
               </div>
               <div className="min-w-0">
-                <h1 className="text-base font-extrabold tracking-tight leading-tight text-[#F3F4F6] truncate">
+                <h1 className="text-sm font-extrabold tracking-tight leading-tight text-[#F3F4F6] truncate">
                   no me robes <span className="text-[#F97316]">ratón</span>
                 </h1>
-                <p className="text-[11px] text-gray-400 truncate">
-                  Asados sin vueltas • Cuentas claras
-                </p>
+
+                {isEditingTitle ? (
+                  <form onSubmit={saveTitle} className="flex items-center gap-1 mt-0.5">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={titleDraft}
+                      onChange={(e) => setTitleDraft(e.target.value)}
+                      onBlur={() => saveTitle()}
+                      maxLength={35}
+                      placeholder={DEFAULT_TITLES[state.mode]}
+                      className="bg-[#1A1D23] border border-[#F97316] rounded-lg px-2 py-0.5 text-xs font-bold text-[#F3F4F6] w-36 focus:outline-none"
+                    />
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={startEditingTitle}
+                    className="flex items-center gap-1 text-xs text-[#F97316] font-bold hover:opacity-80 mt-0.5 max-w-full"
+                    title="Tocá para editar el nombre de la actividad"
+                  >
+                    <span className="truncate">{state.eventTitle}</span>
+                    <Pencil className="w-3 h-3 shrink-0 opacity-80" />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -916,7 +1159,7 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setShowResetModal(true)}
+                onClick={openResetModal}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1A1D23] border border-[#2A2E37] text-xs font-semibold text-gray-300 active:scale-95 transition hover:border-[#F97316]/60"
                 title="Nueva Juntada / Reiniciar"
               >
@@ -925,11 +1168,39 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {/* Selector rápido de Modo: Asado vs General */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('asado')}
+              className={`py-1.5 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                state.mode === 'asado'
+                  ? 'bg-[#F97316] text-[#121417] shadow-sm'
+                  : 'text-gray-400 hover:text-[#F3F4F6]'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" />
+              <span>Asado</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('general')}
+              className={`py-1.5 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                state.mode === 'general'
+                  ? 'bg-[#F97316] text-[#121417] shadow-sm'
+                  : 'text-gray-400 hover:text-[#F3F4F6]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>General / Evento</span>
+            </button>
+          </div>
         </header>
 
         {/* Toast flotante */}
         {toast && (
-          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 w-[90%] max-w-sm pointer-events-none">
+          <div className="fixed top-28 left-1/2 -translate-x-1/2 z-50 w-[90%] max-w-sm pointer-events-none">
             <div
               className={`px-4 py-2.5 rounded-xl border shadow-lg text-sm font-semibold text-center flex items-center justify-center gap-2 ${
                 toast.tone === 'error'
@@ -944,8 +1215,8 @@ export default function App() {
 
         {/* Contenido principal por pestaña */}
         <main className="flex-1 px-4 pt-4 space-y-4">
-          {/* ==================== PESTAÑA 1: CALCULADORA ==================== */}
-          {state.activeTab === 'calc' && (
+          {/* ==================== PESTAÑA 1: CALCULADORA (SOLO MODO ASADO) ==================== */}
+          {state.mode === 'asado' && state.activeTab === 'calc' && (
             <section className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -1139,7 +1410,9 @@ export default function App() {
                 <div>
                   <h2 className="text-lg font-bold">¿Quién puso qué?</h2>
                   <p className="text-xs text-gray-400">
-                    Cargá el grupo y todos los tickets de la juntada
+                    {state.mode === 'asado'
+                      ? 'Cargá el grupo y todos los tickets del asado'
+                      : 'Cargá los participantes y tickets de la salida o viaje'}
                   </p>
                 </div>
                 <div className="text-right">
@@ -1174,26 +1447,36 @@ export default function App() {
                       className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
                     />
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setNewDrinks((v) => !v)}
-                      className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-                        newDrinks
-                          ? 'bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]'
-                          : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                      }`}
-                    >
-                      <Wine className="w-3.5 h-3.5" />
-                      <span>{newDrinks ? 'Toma alcohol' : 'No toma alcohol'}</span>
-                    </button>
+
+                  {state.mode === 'asado' ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setNewDrinks((v) => !v)}
+                        className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                          newDrinks
+                            ? 'bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]'
+                            : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                        }`}
+                      >
+                        <Wine className="w-3.5 h-3.5" />
+                        <span>{newDrinks ? 'Toma alcohol' : 'No toma alcohol'}</span>
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
+                      >
+                        + Sumar
+                      </button>
+                    </div>
+                  ) : (
                     <button
                       type="submit"
-                      className="px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
+                      className="w-full py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
                     >
-                      + Sumar
+                      + Sumar participante
                     </button>
-                  </div>
+                  )}
                 </form>
 
                 <div className="space-y-2 pt-1">
@@ -1238,18 +1521,20 @@ export default function App() {
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => toggleParticipantAlcohol(p.id)}
-                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition ${
-                              p.drinksAlcohol
-                                ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#10B981]'
-                                : 'bg-[#1A1D23] border-[#2A2E37] text-gray-400'
-                            }`}
-                          >
-                            <Wine className="w-3 h-3" />
-                            <span>{p.drinksAlcohol ? 'Toma' : 'No toma'}</span>
-                          </button>
+                          {state.mode === 'asado' && (
+                            <button
+                              type="button"
+                              onClick={() => toggleParticipantAlcohol(p.id)}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition ${
+                                p.drinksAlcohol
+                                  ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#10B981]'
+                                  : 'bg-[#1A1D23] border-[#2A2E37] text-gray-400'
+                              }`}
+                            >
+                              <Wine className="w-3 h-3" />
+                              <span>{p.drinksAlcohol ? 'Toma' : 'No toma'}</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -1270,7 +1555,7 @@ export default function App() {
               <form
                 ref={expenseFormRef}
                 onSubmit={handleSaveExpense}
-                className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3 scroll-mt-20"
+                className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3 scroll-mt-28"
               >
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold flex items-center gap-2">
@@ -1294,7 +1579,11 @@ export default function App() {
                     type="text"
                     value={expenseDesc}
                     onChange={(e) => setExpenseDesc(e.target.value)}
-                    placeholder="Ej: Carnicería, Escabio, Hielo..."
+                    placeholder={
+                      state.mode === 'asado'
+                        ? 'Ej: Carnicería, Escabio, Hielo...'
+                        : 'Ej: Cena, Nafta, Airbnb, Regalo...'
+                    }
                     className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-3 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
                   />
 
@@ -1308,7 +1597,11 @@ export default function App() {
                         inputMode="numeric"
                         value={formattedAmountDisplay}
                         onChange={handleAmountChange}
-                        placeholder="0"
+                        placeholder={
+                          expenseType === 'custom' && customSplitMode === 'exact'
+                            ? formatDigitsES(String(exactAmountsSum || '')) || '0'
+                            : '0'
+                        }
                         className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl pl-7 pr-3 py-3 text-sm font-bold text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316] tabular-nums"
                       />
                     </div>
@@ -1357,7 +1650,11 @@ export default function App() {
                   <label className="text-xs text-gray-400 font-medium">
                     ¿Cómo se divide este ticket?
                   </label>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div
+                    className={`grid gap-1.5 ${
+                      state.mode === 'asado' ? 'grid-cols-3' : 'grid-cols-2'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => handleSelectExpenseType('general')}
@@ -1370,21 +1667,23 @@ export default function App() {
                       Todos
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleSelectExpenseType('alcohol')}
-                      disabled={!hasDrinkers}
-                      className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1 ${
-                        !hasDrinkers
-                          ? 'bg-[#121417]/50 border-[#2A2E37]/50 text-gray-600 cursor-not-allowed'
-                          : expenseType === 'alcohol'
-                            ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
-                            : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                      }`}
-                    >
-                      <Wine className="w-3 h-3 shrink-0" />
-                      <span>Solo alcohol</span>
-                    </button>
+                    {state.mode === 'asado' && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectExpenseType('alcohol')}
+                        disabled={!hasDrinkers}
+                        className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1 ${
+                          !hasDrinkers
+                            ? 'bg-[#121417]/50 border-[#2A2E37]/50 text-gray-600 cursor-not-allowed'
+                            : expenseType === 'alcohol'
+                              ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                              : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                        }`}
+                      >
+                        <Wine className="w-3 h-3 shrink-0" />
+                        <span>Solo alcohol</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -1400,7 +1699,7 @@ export default function App() {
                     </button>
                   </div>
 
-                  {!hasDrinkers && (
+                  {state.mode === 'asado' && !hasDrinkers && (
                     <p className="text-[11px] text-gray-500 flex items-center gap-1.5">
                       <AlertTriangle className="w-3 h-3 text-[#F97316] shrink-0" />
                       <span>
@@ -1410,55 +1709,140 @@ export default function App() {
                   )}
 
                   {expenseType === 'custom' && (
-                    <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2">
-                      <div className="flex items-center justify-between">
+                    <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2.5">
+                      {/* Switch entre partes iguales y Por persona ($) */}
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold text-gray-300">
-                          ¿Quiénes participan? ({customParticipantIds.length}/
-                          {state.participants.length})
+                          {customSplitMode === 'equal'
+                            ? `Partes iguales (${customParticipantIds.length}/${state.participants.length})`
+                            : 'Monto exacto por persona'}
                         </span>
-                        {state.participants.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCustomParticipantIds(
-                                customParticipantIds.length === state.participants.length
-                                  ? []
-                                  : state.participants.map((p) => p.id)
-                              )
-                            }
-                            className="text-[11px] font-bold text-[#F97316]"
-                          >
-                            {customParticipantIds.length === state.participants.length
-                              ? 'Desmarcar todos'
-                              : 'Marcar todos'}
-                          </button>
-                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCustomSplitMode((prev) =>
+                              prev === 'equal' ? 'exact' : 'equal'
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition active:scale-95 ${
+                            customSplitMode === 'exact'
+                              ? 'bg-[#F97316] border-[#F97316] text-[#121417]'
+                              : 'bg-[#1A1D23] border-[#2A2E37] text-[#F97316]'
+                          }`}
+                        >
+                          <DollarSign className="w-3 h-3" />
+                          <span>Por persona ($)</span>
+                        </button>
                       </div>
 
                       {state.participants.length === 0 ? (
                         <p className="text-xs text-gray-500">
                           No hay participantes cargados todavía.
                         </p>
+                      ) : customSplitMode === 'equal' ? (
+                        <>
+                          <div className="flex flex-wrap gap-1.5">
+                            {state.participants.map((p) => {
+                              const checked = customParticipantIds.includes(p.id);
+                              return (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() => toggleCustomParticipant(p.id)}
+                                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 transition active:scale-95 ${
+                                    checked
+                                      ? 'bg-[#10B981]/15 border-[#10B981] text-[#10B981]'
+                                      : 'bg-[#1A1D23] border-[#2A2E37] text-gray-500'
+                                  }`}
+                                >
+                                  {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                                  <span>{p.name}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCustomParticipantIds(
+                                  customParticipantIds.length === state.participants.length
+                                    ? []
+                                    : state.participants.map((p) => p.id)
+                                )
+                              }
+                              className="text-[11px] font-bold text-[#F97316]"
+                            >
+                              {customParticipantIds.length === state.participants.length
+                                ? 'Desmarcar todos'
+                                : 'Marcar todos'}
+                            </button>
+                          </div>
+                        </>
                       ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {state.participants.map((p) => {
-                            const checked = customParticipantIds.includes(p.id);
-                            return (
-                              <button
+                        <div className="space-y-2">
+                          <div className="space-y-1.5">
+                            {state.participants.map((p) => (
+                              <div
                                 key={p.id}
-                                type="button"
-                                onClick={() => toggleCustomParticipant(p.id)}
-                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 transition active:scale-95 ${
-                                  checked
-                                    ? 'bg-[#10B981]/15 border-[#10B981] text-[#10B981]'
-                                    : 'bg-[#1A1D23] border-[#2A2E37] text-gray-500'
-                                }`}
+                                className="flex items-center justify-between gap-2 bg-[#1A1D23] border border-[#2A2E37] rounded-xl px-2.5 py-1.5"
                               >
-                                {checked && <Check className="w-3 h-3 stroke-[3]" />}
-                                <span>{p.name}</span>
-                              </button>
-                            );
-                          })}
+                                <span className="text-xs font-bold text-[#F3F4F6] truncate">
+                                  {p.name}
+                                </span>
+                                <div className="relative w-32 shrink-0">
+                                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400">
+                                    $
+                                  </span>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={formatDigitsES(exactAmountsDigits[p.id] || '')}
+                                    onChange={(e) =>
+                                      handleExactAmountChange(p.id, e.target.value)
+                                    }
+                                    placeholder="0"
+                                    className="w-full bg-[#121417] border border-[#2A2E37] rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-bold text-right text-[#F3F4F6] placeholder-gray-600 focus:outline-none focus:border-[#F97316] tabular-nums"
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Control de suma asignada vs total del ticket */}
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2A2E37] text-[11px]">
+                            <span className="text-gray-400">
+                              Asignado:{' '}
+                              <strong className="text-[#F3F4F6]">
+                                {formatARS(exactAmountsSum)}
+                              </strong>
+                            </span>
+
+                            {expenseAmountDigits ? (
+                              Number(expenseAmountDigits) === exactAmountsSum ? (
+                                <span className="text-[#10B981] font-bold">
+                                  ✓ Coincide con el total
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpenseAmountDigits(
+                                      exactAmountsSum > 0 ? String(exactAmountsSum) : ''
+                                    )
+                                  }
+                                  className="text-[#F97316] font-bold underline"
+                                >
+                                  Usar {formatARS(exactAmountsSum)} como total
+                                </button>
+                              )
+                            ) : (
+                              <span className="text-gray-500">
+                                Se usará como total del ticket
+                              </span>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1487,11 +1871,16 @@ export default function App() {
                   <div className="space-y-2">
                     {state.expenses.map((exp) => {
                       const payer = state.participants.find((p) => p.id === exp.payerId);
+                      const isExact = exp.type === 'custom' && exp.splitMode === 'exact';
                       const customNames =
                         exp.type === 'custom'
                           ? state.participants
                               .filter((p) => (exp.participantIds || []).includes(p.id))
-                              .map((p) => p.name)
+                              .map((p) =>
+                                isExact && exp.exactAmounts?.[p.id]
+                                  ? `${p.name} ${formatARS(exp.exactAmounts[p.id])}`
+                                  : p.name
+                              )
                           : [];
 
                       return (
@@ -1513,9 +1902,11 @@ export default function App() {
                               >
                                 {exp.type === 'alcohol'
                                   ? 'Alcohol'
-                                  : exp.type === 'custom'
-                                    ? `${customNames.length} pers.`
-                                    : 'Todos'}
+                                  : isExact
+                                    ? 'Por persona ($)'
+                                    : exp.type === 'custom'
+                                      ? `${customNames.length} pers.`
+                                      : 'Todos'}
                               </span>
                             </div>
                             <p className="text-xs text-gray-400 truncate">
@@ -1583,25 +1974,44 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#2A2E37]">
-                  <div className="bg-[#121417] border border-[#2A2E37] rounded-xl p-3">
-                    <p className="text-[11px] text-gray-400">
-                      {settlement.totalCustom > 0 ? 'Base s/ alcohol' : 'No toma alcohol'}
-                    </p>
-                    <p className="text-base font-extrabold text-[#F3F4F6] mt-0.5">
-                      {formatARS(settlement.costNoAlcohol)}
-                    </p>
+                {state.mode === 'asado' ? (
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#2A2E37]">
+                    <div className="bg-[#121417] border border-[#2A2E37] rounded-xl p-3">
+                      <p className="text-[11px] text-gray-400">
+                        {settlement.totalCustom > 0 ? 'Base s/ alcohol' : 'No toma alcohol'}
+                      </p>
+                      <p className="text-base font-extrabold text-[#F3F4F6] mt-0.5">
+                        {formatARS(settlement.costNoAlcohol)}
+                      </p>
+                    </div>
+                    <div className="bg-[#121417] border border-[#2A2E37] rounded-xl p-3">
+                      <p className="text-[11px] text-gray-400 flex items-center gap-1">
+                        <Wine className="w-3 h-3 text-[#F97316]" />{' '}
+                        {settlement.totalCustom > 0 ? 'Base c/ alcohol' : 'Con alcohol'}
+                      </p>
+                      <p className="text-base font-extrabold text-[#F97316] mt-0.5">
+                        {formatARS(settlement.costWithAlcohol)}
+                      </p>
+                    </div>
                   </div>
-                  <div className="bg-[#121417] border border-[#2A2E37] rounded-xl p-3">
-                    <p className="text-[11px] text-gray-400 flex items-center gap-1">
-                      <Wine className="w-3 h-3 text-[#F97316]" />{' '}
-                      {settlement.totalCustom > 0 ? 'Base c/ alcohol' : 'Con alcohol'}
-                    </p>
-                    <p className="text-base font-extrabold text-[#F97316] mt-0.5">
-                      {formatARS(settlement.costWithAlcohol)}
-                    </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#2A2E37]">
+                    <div className="bg-[#121417] border border-[#2A2E37] rounded-xl p-3">
+                      <p className="text-[11px] text-gray-400">Participantes</p>
+                      <p className="text-base font-extrabold text-[#F3F4F6] mt-0.5">
+                        {state.participants.length} pers.
+                      </p>
+                    </div>
+                    <div className="bg-[#121417] border border-[#2A2E37] rounded-xl p-3">
+                      <p className="text-[11px] text-gray-400">
+                        {settlement.totalCustom > 0 ? 'Base gastos grales.' : 'Por persona'}
+                      </p>
+                      <p className="text-base font-extrabold text-[#F97316] mt-0.5">
+                        {formatARS(settlement.costNoAlcohol)}
+                      </p>
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {settlement.totalCustom > 0 && (
                   <p className="text-[11px] text-[#10B981] flex items-center gap-1.5">
@@ -1722,7 +2132,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* Balance individual */}
+              {/* Resumen de saldos */}
               {settlement.balances.length > 0 && settlement.totalSpent > 0 && (
                 <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -1803,12 +2213,12 @@ export default function App() {
 
         {/* Barra de navegación fija inferior */}
         <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md z-30 bg-[#1A1D23]/95 backdrop-blur-md border-t border-[#2A2E37] px-2 pt-2 safe-pb">
-          <div className="grid grid-cols-3 gap-1">
-            {[
-              { id: 'calc', label: 'Calculadora', icon: Calculator },
-              { id: 'expenses', label: 'Gastos', icon: Receipt },
-              { id: 'summary', label: 'Cuentas', icon: Scale },
-            ].map((tab) => {
+          <div
+            className={`grid gap-1 ${
+              navTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+            }`}
+          >
+            {navTabs.map((tab) => {
               const Icon = tab.icon;
               const active = state.activeTab === tab.id;
               return (
@@ -1863,14 +2273,14 @@ export default function App() {
 
             <div className="space-y-1.5">
               <label className="text-xs text-gray-400 font-medium">
-                Título corto de la juntada
+                Título de la juntada
               </label>
               <input
                 type="text"
                 autoFocus
                 value={historyTitle}
                 onChange={(e) => setHistoryTitle(e.target.value)}
-                placeholder="Ej: Asado viernes"
+                placeholder="Ej: Asado viernes, Viaje Córdoba..."
                 maxLength={45}
                 className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-3 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
               />
@@ -2049,8 +2459,38 @@ export default function App() {
                   ¿Arrancar nueva juntada?
                 </h3>
                 <p className="text-xs text-gray-400">
-                  Se borrarán los gastos y la lista actual para empezar de cero. Tu historial guardado se mantiene intacto.
+                  Se borrarán los gastos actuales para empezar de cero. Tu historial guardado se mantiene intacto.
                 </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs text-gray-400 font-medium">Elegí el modo:</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResetModeChoice('asado')}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
+                    resetModeChoice === 'asado'
+                      ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                      : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                  }`}
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  <span>Asado</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResetModeChoice('general')}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
+                    resetModeChoice === 'general'
+                      ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                      : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>General</span>
+                </button>
               </div>
             </div>
 
