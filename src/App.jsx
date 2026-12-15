@@ -686,11 +686,16 @@ export default function App() {
     const balances = participants.map((p) => {
       const paid = paidMap[p.id] || 0;
       const owes = owesMap[p.id] || 0;
+      const net = paid - owes;
+      const displayNet = state.roundTo100
+        ? Math.round(net / 100) * 100
+        : Math.round(net);
       return {
         ...p,
         paid,
         owes,
-        net: paid - owes,
+        net,
+        displayNet: displayNet === 0 ? 0 : displayNet,
       };
     });
 
@@ -773,10 +778,16 @@ export default function App() {
 
     lines.push('', '🧾 *Quién puso qué:*');
     settlement.balances.forEach((b) => {
-      if (settlement.totalCustom > 0) {
-        lines.push(`• ${b.name}: puso ${formatARS(b.paid)} (le toca ${formatARS(b.owes)})`);
+      if (b.displayNet > 0) {
+        lines.push(
+          `- ${b.name}: puso ${formatARS(b.paid)} → recibe ${formatARS(b.displayNet)}`
+        );
+      } else if (b.displayNet < 0) {
+        lines.push(
+          `- ${b.name}: puso ${formatARS(b.paid)} → paga ${formatARS(Math.abs(b.displayNet))}`
+        );
       } else {
-        lines.push(`• ${b.name}: ${formatARS(b.paid)}`);
+        lines.push(`- ${b.name}: puso ${formatARS(b.paid)} → está a mano`);
       }
     });
 
@@ -1714,13 +1725,20 @@ export default function App() {
               {/* Balance individual */}
               {settlement.balances.length > 0 && settlement.totalSpent > 0 && (
                 <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-2.5">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400">
-                    Detalle por persona
-                  </h3>
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                      Resumen de saldos
+                    </h3>
+                    {state.roundTo100 && (
+                      <span className="text-[10px] font-semibold text-[#F97316]">
+                        Redondeado a $100
+                      </span>
+                    )}
+                  </div>
                   <div className="space-y-2">
                     {settlement.balances.map((b) => {
-                      const isPositive = b.net >= 0.5;
-                      const isNegative = b.net <= -0.5;
+                      const isPositive = b.displayNet > 0;
+                      const isNegative = b.displayNet < 0;
                       return (
                         <div
                           key={b.id}
@@ -1729,7 +1747,12 @@ export default function App() {
                           <div>
                             <span className="font-bold text-sm text-[#F3F4F6]">{b.name}</span>
                             <p className="text-[11px] text-gray-400">
-                              Puso {formatARS(b.paid)} • Le toca {formatARS(b.owes)}
+                              Puso {formatARS(b.paid)} →{' '}
+                              {isPositive
+                                ? `recibe ${formatARS(b.displayNet)}`
+                                : isNegative
+                                  ? `paga ${formatARS(Math.abs(b.displayNet))}`
+                                  : 'está a mano'}
                             </p>
                           </div>
                           <span
@@ -1742,10 +1765,10 @@ export default function App() {
                             }`}
                           >
                             {isPositive
-                              ? `+${formatARS(b.net)}`
+                              ? `+${formatARS(b.displayNet)}`
                               : isNegative
-                                ? `-${formatARS(Math.abs(b.net))}`
-                                : '$0'}
+                                ? `-${formatARS(Math.abs(b.displayNet))}`
+                                : 'A mano'}
                           </span>
                         </div>
                       );
