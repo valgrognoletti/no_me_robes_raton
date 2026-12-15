@@ -474,10 +474,7 @@ export default function App() {
       setRoomInURL(newCode);
       setRoomId(newCode);
       const shareUrl = getRoomShareURL(newCode);
-      copyToClipboard(
-        shareUrl,
-        `¡Sala ${newCode} creada y link copiado!`
-      );
+      copyToClipboard(shareUrl, `¡Sala ${newCode} creada y link copiado!`);
     } catch (err) {
       console.error('Error creando sala:', err);
       setRoomStatus('error');
@@ -1372,7 +1369,11 @@ export default function App() {
   };
 
   const confirmReset = () => {
-    const nextMode = resetModeChoice === 'general' ? 'general' : 'asado';
+    const nextMode = roomId
+      ? state.mode
+      : resetModeChoice === 'general'
+        ? 'general'
+        : 'asado';
     const nextState = {
       ...DEFAULT_STATE,
       mode: nextMode,
@@ -1511,33 +1512,35 @@ export default function App() {
             </div>
           </div>
 
-          {/* Selector rápido de Modo: Asado vs General */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
-            <button
-              type="button"
-              onClick={() => handleModeSwitch('asado')}
-              className={`py-1.5 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
-                state.mode === 'asado'
-                  ? 'bg-[#F97316] text-[#121417] shadow-sm'
-                  : 'text-gray-400 hover:text-[#F3F4F6]'
-              }`}
-            >
-              <Flame className="w-3.5 h-3.5" />
-              <span>Asado</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleModeSwitch('general')}
-              className={`py-1.5 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
-                state.mode === 'general'
-                  ? 'bg-[#F97316] text-[#121417] shadow-sm'
-                  : 'text-gray-400 hover:text-[#F3F4F6]'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>General / Evento</span>
-            </button>
-          </div>
+          {/* Selector rápido de Modo: visible solo fuera de sala compartida */}
+          {!roomId && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('asado')}
+                className={`py-1.5 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                  state.mode === 'asado'
+                    ? 'bg-[#F97316] text-[#121417] shadow-sm'
+                    : 'text-gray-400 hover:text-[#F3F4F6]'
+                }`}
+              >
+                <Flame className="w-3.5 h-3.5" />
+                <span>Asado</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('general')}
+                className={`py-1.5 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                  state.mode === 'general'
+                    ? 'bg-[#F97316] text-[#121417] shadow-sm'
+                    : 'text-gray-400 hover:text-[#F3F4F6]'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>General / Evento</span>
+              </button>
+            </div>
+          )}
         </header>
 
         {/* Toast flotante */}
@@ -2615,7 +2618,7 @@ export default function App() {
                 <div className="p-3.5 rounded-xl bg-[#121417] border border-[#10B981]/40 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] uppercase tracking-wider text-gray-400 font-bold">
-                      Código de sala activo
+                      Código de sala activo ({state.mode === 'asado' ? 'Asado' : 'General'})
                     </span>
                     <span className="text-[11px] font-bold text-[#10B981]">
                       {roomStatus === 'syncing'
@@ -2670,7 +2673,11 @@ export default function App() {
               <div className="space-y-4">
                 <div className="space-y-2">
                   <p className="text-xs text-gray-300 leading-relaxed">
-                    Creá una sala compartida con los participantes y gastos que ya tenés cargados acá y pasales el link por WhatsApp.
+                    Creá una sala compartida en modo{' '}
+                    <strong className="text-[#F97316]">
+                      {state.mode === 'asado' ? 'Asado' : 'General / Evento'}
+                    </strong>{' '}
+                    y pasales el link por WhatsApp.
                   </p>
                   <button
                     type="button"
@@ -2939,35 +2946,37 @@ export default function App() {
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <p className="text-xs text-gray-400 font-medium">Elegí el modo:</p>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setResetModeChoice('asado')}
-                  className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
-                    resetModeChoice === 'asado'
-                      ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
-                      : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                  }`}
-                >
-                  <Flame className="w-3.5 h-3.5" />
-                  <span>Asado</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setResetModeChoice('general')}
-                  className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
-                    resetModeChoice === 'general'
-                      ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
-                      : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>General</span>
-                </button>
+            {!roomId && (
+              <div className="space-y-1.5">
+                <p className="text-xs text-gray-400 font-medium">Elegí el modo:</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setResetModeChoice('asado')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
+                      resetModeChoice === 'asado'
+                        ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                        : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                    }`}
+                  >
+                    <Flame className="w-3.5 h-3.5" />
+                    <span>Asado</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResetModeChoice('general')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
+                      resetModeChoice === 'general'
+                        ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                        : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>General</span>
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2.5">
               <button
