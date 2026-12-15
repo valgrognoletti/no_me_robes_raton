@@ -473,6 +473,7 @@ export default function App() {
 
       setRoomInURL(newCode);
       setRoomId(newCode);
+      setShowRoomModal(false);
       const shareUrl = getRoomShareURL(newCode);
       copyToClipboard(shareUrl, `¡Sala ${newCode} creada y link copiado!`);
     } catch (err) {
@@ -543,7 +544,7 @@ export default function App() {
 
   // ==================== MODO Y TÍTULO DE ACTIVIDAD ====================
   const handleModeSwitch = (nextMode) => {
-    if (nextMode === state.mode) return;
+    if (roomId || nextMode === state.mode) return;
     setState((prev) => {
       const nextActiveTab =
         nextMode === 'general' && prev.activeTab === 'calc'
@@ -1512,8 +1513,10 @@ export default function App() {
             </div>
           </div>
 
-          {/* Selector rápido de Modo: visible solo fuera de sala compartida */}
-          {!roomId && (
+          {/* Segunda fila del header:
+              - Si NO hay sala activa: selector Asado vs General/Evento
+              - Si HAY sala activa: modo fijo de la sala + botón directo para Salir */}
+          {!roomId ? (
             <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
               <button
                 type="button"
@@ -1538,6 +1541,32 @@ export default function App() {
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>General / Evento</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#F97316]">
+                {state.mode === 'asado' ? (
+                  <>
+                    <Flame className="w-3.5 h-3.5" />
+                    <span>Sala de Asado</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Sala General / Evento</span>
+                  </>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleLeaveRoom}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#121417] border border-[#2A2E37] text-[11px] font-bold text-gray-300 hover:text-[#EF4444] hover:border-[#EF4444]/40 active:scale-95 transition"
+                title="Salir de esta sala para volver a elegir modo"
+              >
+                <LogOut className="w-3 h-3" />
+                <span>Salir de sala</span>
               </button>
             </div>
           )}
@@ -2618,7 +2647,7 @@ export default function App() {
                 <div className="p-3.5 rounded-xl bg-[#121417] border border-[#10B981]/40 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] uppercase tracking-wider text-gray-400 font-bold">
-                      Código de sala activo ({state.mode === 'asado' ? 'Asado' : 'General'})
+                      Código de sala ({state.mode === 'asado' ? 'Asado' : 'General'})
                     </span>
                     <span className="text-[11px] font-bold text-[#10B981]">
                       {roomStatus === 'syncing'
