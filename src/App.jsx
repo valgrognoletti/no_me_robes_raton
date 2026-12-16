@@ -34,6 +34,7 @@ import {
   Circle,
   ClipboardList,
   Undo2,
+  ShoppingBag,
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://ogjtigftztbsrcoshxsa.supabase.co';
@@ -47,6 +48,14 @@ const DEFAULT_TITLES = {
   asado: 'Asado',
   general: 'Juntada / Viaje',
 };
+
+const SMED_CHIPS = [
+  { id: 'carniceria', emoji: '🥩', label: 'Carnicería', type: 'general' },
+  { id: 'alcohol', emoji: '🍺', label: 'Alcohol', type: 'alcohol' },
+  { id: 'hielo', emoji: '🧊', label: 'Hielo', type: 'general' },
+  { id: 'carbon', emoji: '🪵', label: 'Carbón', type: 'general' },
+  { id: 'pan', emoji: '🥖', label: 'Pan', type: 'general' },
+];
 
 const DEFAULT_STATE = {
   mode: 'asado', // 'asado' | 'general'
@@ -63,12 +72,14 @@ const DEFAULT_STATE = {
     kids: 0,
     options: {
       achuras: true,
-      panEnsalada: true,
+      pan: true,
+      ensalada: true,
       alcohol: true,
       gaseosas: true,
       hielo: true,
     },
     checkedItems: {},
+    assignedItems: {}, // { [itemId]: participantId }
   },
   participants: [],
   expenses: [],
@@ -144,6 +155,23 @@ const generateRoomCode = () => {
   return `RATON-${num}${letters}`;
 };
 
+const normalizeCalcOptions = (rawOptions = {}) => {
+  const legacyPanEnsalada =
+    typeof rawOptions.panEnsalada === 'boolean' ? rawOptions.panEnsalada : undefined;
+  return {
+    ...DEFAULT_STATE.calc.options,
+    ...rawOptions,
+    pan:
+      typeof rawOptions.pan === 'boolean'
+        ? rawOptions.pan
+        : legacyPanEnsalada ?? DEFAULT_STATE.calc.options.pan,
+    ensalada:
+      typeof rawOptions.ensalada === 'boolean'
+        ? rawOptions.ensalada
+        : legacyPanEnsalada ?? DEFAULT_STATE.calc.options.ensalada,
+  };
+};
+
 const extractSyncableData = (fullState) => ({
   mode: fullState.mode,
   eventTitle: fullState.eventTitle,
@@ -181,11 +209,9 @@ const mergeRemoteData = (prev, remoteData) => {
     calc: {
       ...DEFAULT_STATE.calc,
       ...(remoteData.calc || {}),
-      options: {
-        ...DEFAULT_STATE.calc.options,
-        ...(remoteData.calc?.options || {}),
-      },
+      options: normalizeCalcOptions(remoteData.calc?.options),
       checkedItems: remoteData.calc?.checkedItems || {},
+      assignedItems: remoteData.calc?.assignedItems || {},
     },
     participants: Array.isArray(remoteData.participants)
       ? remoteData.participants
@@ -245,11 +271,9 @@ export default function App() {
         calc: {
           ...DEFAULT_STATE.calc,
           ...(parsed.calc || {}),
-          options: {
-            ...DEFAULT_STATE.calc.options,
-            ...(parsed.calc?.options || {}),
-          },
+          options: normalizeCalcOptions(parsed.calc?.options),
           checkedItems: parsed.calc?.checkedItems || {},
+          assignedItems: parsed.calc?.assignedItems || {},
         },
         participants: Array.isArray(parsed.participants) ? parsed.participants : [],
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
@@ -291,6 +315,9 @@ export default function App() {
   const [historyTitle, setHistoryTitle] = useState('');
   const [expandedHistoryId, setExpandedHistoryId] = useState(null);
 
+  // Poka-Yoke: confirmación de outlier ("dedo gordo")
+  const [outlierConfirm, setOutlierConfirm] = useState(null); // { desc, amount, avg, onConfirm }
+
   // Edición de título de actividad
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(state.eventTitle);
@@ -316,11 +343,21 @@ export default function App() {
   const [editingExpenseId, setEditingExpenseId] = useState(null);
 
   const expenseFormRef = useRef(null);
+  const amountInputRef = useRef(null);
 
   const hasDrinkers = useMemo(
     () => state.participants.some((p) => p.drinksAlcohol),
     [state.participants]
   );
+
+  // Detecta si se ingresaron varios nombres separados por coma o salto de línea
+  const isBatchNamesInput = useMemo(() => {
+    const parts = newName
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return parts.length > 1;
+  }, [newName]);
 
   const showToast = (message, tone = 'success', duration = 2400, withUndo = false) => {
     if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
@@ -507,10 +544,10 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.isClosed]);
 
-  const copyToClipboard = async (text, feedback = '¡Copiado al portapapeles!') => {
+  const copyToClipboard = async (text, feedback = '¡Copiado al portapapeles!', duration = 2400) => {
     try {
       await navigator.clipboard.writeText(text);
-      showToast(feedback, 'success');
+      showToast(feedback, 'success', duration);
     } catch {
       const textarea = document.createElement('textarea');
       textarea.value = text;
@@ -520,7 +557,7 @@ export default function App() {
       textarea.select();
       document.execCommand('copy');
       document.body.removeChild(textarea);
-      showToast(feedback, 'success');
+      showToast(feedback, 'success', duration);
     }
   };
 
@@ -692,6 +729,8 @@ export default function App() {
     items.push({
       id: 'carne',
       category: 'Carnicería',
+      shortName: 'Carnicería',
+      expenseType: 'general',
       label: 'Carne (asado / vacío / cortes)',
       qtyText: `${carneKg} kg`,
       emoji: '🥩',
@@ -705,6 +744,8 @@ export default function App() {
       items.push({
         id: 'chorizos',
         category: 'Carnicería',
+        shortName: 'Chorizos',
+        expenseType: 'general',
         label: 'Chorizos',
         qtyText: `${chorizos} u.`,
         emoji: '🌭',
@@ -712,6 +753,8 @@ export default function App() {
       items.push({
         id: 'morcillas',
         category: 'Carnicería',
+        shortName: 'Morcillas',
+        expenseType: 'general',
         label: 'Morcillas',
         qtyText: `${morcillas} u.`,
         emoji: '🔥',
@@ -723,24 +766,33 @@ export default function App() {
     items.push({
       id: 'carbon',
       category: 'Fuego',
+      shortName: 'Carbón',
+      expenseType: 'general',
       label: 'Carbón (o leña equivalente)',
       qtyText: `${carbonKg} kg`,
       emoji: '🪵',
     });
 
-    if (options.panEnsalada) {
+    if (options.pan) {
       const panKg = roundQty(Math.max(0.5, totalAdults * 0.18 + kids * 0.1), 1);
-      const ensaladaKg = roundQty(Math.max(0.5, totalAdults * 0.22 + kids * 0.12), 1);
       items.push({
         id: 'pan',
-        category: 'Almacén / Verdulería',
+        category: 'Panadería',
+        shortName: 'Pan',
+        expenseType: 'general',
         label: 'Pan (miñón / flautita)',
         qtyText: `${panKg} kg`,
         emoji: '🥖',
       });
+    }
+
+    if (options.ensalada) {
+      const ensaladaKg = roundQty(Math.max(0.5, totalAdults * 0.22 + kids * 0.12), 1);
       items.push({
         id: 'ensalada',
-        category: 'Almacén / Verdulería',
+        category: 'Verdulería',
+        shortName: 'Ensalada',
+        expenseType: 'general',
         label: 'Ensalada (tomate, lechuga, cebolla)',
         qtyText: `${ensaladaKg} kg`,
         emoji: '🥗',
@@ -753,21 +805,27 @@ export default function App() {
       const cocaFernetL = roundQty(fernetBottles * 2.25, 2);
       items.push({
         id: 'cerveza',
-        category: 'Escabio',
+        category: 'Alcohol',
+        shortName: 'Cerveza',
+        expenseType: 'alcohol',
         label: 'Cerveza (latas o porrón)',
         qtyText: `${cervezaL} L`,
         emoji: '🍺',
       });
       items.push({
         id: 'fernet',
-        category: 'Escabio',
+        category: 'Alcohol',
+        shortName: 'Fernet',
+        expenseType: 'alcohol',
         label: 'Fernet (botella 750ml)',
         qtyText: `${fernetBottles} u.`,
         emoji: '🥃',
       });
       items.push({
         id: 'coca-fernet',
-        category: 'Escabio',
+        category: 'Alcohol',
+        shortName: 'Coca-Cola (fernet)',
+        expenseType: 'alcohol',
         label: 'Coca-Cola para el fernet',
         qtyText: `${cocaFernetL} L`,
         emoji: '🥤',
@@ -784,6 +842,8 @@ export default function App() {
       items.push({
         id: 'gaseosas',
         category: 'Bebidas s/ alcohol',
+        shortName: 'Gaseosas / Agua',
+        expenseType: 'general',
         label: 'Gaseosas y agua',
         qtyText: `${sinAlcoholL} L`,
         emoji: '💧',
@@ -795,6 +855,8 @@ export default function App() {
       items.push({
         id: 'hielo',
         category: 'Extras',
+        shortName: 'Hielo',
+        expenseType: 'general',
         label: 'Hielo (bolsas de 3 kg)',
         qtyText: `${bolsasHielo} ${bolsasHielo === 1 ? 'bolsa' : 'bolsas'}`,
         emoji: '🧊',
@@ -803,6 +865,31 @@ export default function App() {
 
     return items;
   }, [state.calc]);
+
+  // Ítems asignados a responsables en la Calculadora para recordarlos en Gastos
+  const assignedShoppingReminders = useMemo(() => {
+    if (state.mode !== 'asado') return [];
+    const assignedMap = state.calc.assignedItems || {};
+    const validParticipantMap = new Map(state.participants.map((p) => [p.id, p]));
+
+    return shoppingList
+      .filter((item) => {
+        const pid = assignedMap[item.id];
+        return pid && validParticipantMap.has(pid);
+      })
+      .map((item) => {
+        const person = validParticipantMap.get(assignedMap[item.id]);
+        const alreadyLoaded = state.expenses.some((exp) =>
+          exp.description.toLowerCase().includes(item.shortName.toLowerCase())
+        );
+        return {
+          ...item,
+          assigneeId: person.id,
+          assigneeName: person.name,
+          alreadyLoaded,
+        };
+      });
+  }, [state.mode, state.calc.assignedItems, shoppingList, state.participants, state.expenses]);
 
   const updateCount = (field, delta) => {
     setState((prev) => ({
@@ -840,13 +927,33 @@ export default function App() {
     }));
   };
 
+  const assignShoppingItem = (itemId, participantId) => {
+    setState((prev) => {
+      const nextAssigned = { ...(prev.calc.assignedItems || {}) };
+      if (!participantId) {
+        delete nextAssigned[itemId];
+      } else {
+        nextAssigned[itemId] = participantId;
+      }
+      return {
+        ...prev,
+        calc: {
+          ...prev.calc,
+          assignedItems: nextAssigned,
+        },
+      };
+    });
+  };
+
   const copyShoppingListWhatsApp = () => {
-    const { adultsNormal, adultsBig, kids, checkedItems } = state.calc;
+    const { adultsNormal, adultsBig, kids, checkedItems, assignedItems } = state.calc;
     const total = adultsNormal + adultsBig + kids;
     if (total === 0) {
       showToast('Agregá al menos 1 comensal', 'error');
       return;
     }
+
+    const participantMap = new Map(state.participants.map((p) => [p.id, p.name]));
 
     const lines = [
       `🐭 *no me robes ratón — ${state.eventTitle} (Lista de compras)*`,
@@ -854,7 +961,11 @@ export default function App() {
       '',
       ...shoppingList.map((item) => {
         const done = checkedItems[item.id] ? '✅' : '⬜';
-        return `${done} ${item.emoji} *${item.qtyText}* — ${item.label}`;
+        const assigneeName = assignedItems?.[item.id]
+          ? participantMap.get(assignedItems[item.id])
+          : '';
+        const ownerTag = assigneeName ? ` _(Compra: ${assigneeName})_` : '';
+        return `${done} ${item.emoji} *${item.qtyText}* — ${item.label}${ownerTag}`;
       }),
       '',
       '🔥 ¡Avísenme quién compra qué y carguen los tickets!',
@@ -886,6 +997,37 @@ export default function App() {
       0
     );
   }, [state.participants, exactAmountsDigits]);
+
+  const handleApplySmedChip = (chip) => {
+    if (state.isClosed) return;
+    setExpenseDesc(chip.label);
+    if (chip.type === 'alcohol' && hasDrinkers) {
+      setExpenseType('alcohol');
+    } else {
+      setExpenseType('general');
+    }
+    setTimeout(() => {
+      amountInputRef.current?.focus();
+    }, 30);
+  };
+
+  const handlePrefillFromAssignedItem = (reminder) => {
+    if (state.isClosed) return;
+    setEditingExpenseId(null);
+    setExpenseDesc(reminder.shortName);
+    setPayerMode('single');
+    setMultiPayerDigits({});
+    setExpensePayerId(reminder.assigneeId);
+    if (reminder.expenseType === 'alcohol' && hasDrinkers) {
+      setExpenseType('alcohol');
+    } else {
+      setExpenseType('general');
+    }
+    expenseFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => {
+      amountInputRef.current?.focus();
+    }, 150);
+  };
 
   const handleAmountChange = (e) => {
     const digits = e.target.value.replace(/\D/g, '').slice(0, 11);
@@ -971,43 +1113,79 @@ export default function App() {
       showToast('Las cuentas están cerradas. Reabrilas para editar.', 'error');
       return;
     }
-    const trimmed = newName.trim();
-    if (!trimmed) {
-      showToast('Escribí un nombre', 'error');
-      return;
-    }
-    const exists = state.participants.some(
-      (p) => p.name.toLowerCase() === trimmed.toLowerCase()
-    );
-    if (exists) {
-      showToast('Ya existe un participante con ese nombre', 'error');
+
+    const rawNames = newName
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (rawNames.length === 0) {
+      showToast('Escribí al menos un nombre', 'error');
       return;
     }
 
-    const newPerson = {
-      id: `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: trimmed,
-      drinksAlcohol: state.mode === 'asado' ? newDrinks : false,
-      alias: newAlias.trim(),
-    };
+    const existingLower = new Set(
+      state.participants.map((p) => p.name.toLowerCase())
+    );
+    const addedPeople = [];
+    let skippedCount = 0;
+
+    rawNames.forEach((candidate, idx) => {
+      const lower = candidate.toLowerCase();
+      if (existingLower.has(lower)) {
+        skippedCount++;
+        return;
+      }
+      existingLower.add(lower);
+      addedPeople.push({
+        id: `p-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        name: candidate,
+        drinksAlcohol: state.mode === 'asado' ? newDrinks : false,
+        alias: rawNames.length === 1 ? newAlias.trim() : '',
+      });
+    });
+
+    if (addedPeople.length === 0) {
+      showToast(
+        rawNames.length === 1
+          ? 'Ya existe un participante con ese nombre'
+          : 'Todos esos nombres ya estaban cargados',
+        'error'
+      );
+      return;
+    }
+
+    const logText =
+      addedPeople.length === 1
+        ? `Se sumó ${addedPeople[0].name} al grupo`
+        : `Se sumaron ${addedPeople.map((p) => p.name).join(', ')} al grupo`;
 
     setState((prev) => ({
       ...prev,
-      participants: [...prev.participants, newPerson],
+      participants: [...prev.participants, ...addedPeople],
       activityLog: [
-        createLogEntry(`Se sumó ${trimmed} al grupo`),
+        createLogEntry(logText),
         ...(prev.activityLog || []),
       ].slice(0, 60),
     }));
 
     if (expenseType === 'custom' && customSplitMode === 'equal') {
-      setCustomParticipantIds((prev) => [...prev, newPerson.id]);
+      setCustomParticipantIds((prev) => [
+        ...prev,
+        ...addedPeople.map((p) => p.id),
+      ]);
     }
 
     setNewName('');
     setNewAlias('');
     setNewDrinks(true);
-    showToast(`${trimmed} sumado a la juntada`);
+
+    if (addedPeople.length === 1) {
+      showToast(`${addedPeople[0].name} sumado a la juntada`);
+    } else {
+      const extra = skippedCount > 0 ? ` (${skippedCount} repetidos omitidos)` : '';
+      showToast(`¡${addedPeople.length} participantes sumados!${extra}`);
+    }
   };
 
   const toggleParticipantAlcohol = (id) => {
@@ -1069,24 +1247,78 @@ export default function App() {
 
     const removedPerson = state.participants.find((p) => p.id === id);
 
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.filter((p) => p.id !== id),
-      expenses: prev.expenses.map((exp) =>
-        exp.type === 'custom' && Array.isArray(exp.participantIds)
-          ? {
-              ...exp,
-              participantIds: exp.participantIds.filter((pid) => pid !== id),
-            }
-          : exp
-      ),
-      activityLog: removedPerson
-        ? [
-            createLogEntry(`Se eliminó a ${removedPerson.name} del grupo`),
-            ...(prev.activityLog || []),
-          ].slice(0, 60)
-        : prev.activityLog,
-    }));
+    setState((prev) => {
+      const nextAssigned = { ...(prev.calc.assignedItems || {}) };
+      Object.keys(nextAssigned).forEach((k) => {
+        if (nextAssigned[k] === id) delete nextAssigned[k];
+      });
+      return {
+        ...prev,
+        calc: {
+          ...prev.calc,
+          assignedItems: nextAssigned,
+        },
+        participants: prev.participants.filter((p) => p.id !== id),
+        expenses: prev.expenses.map((exp) =>
+          exp.type === 'custom' && Array.isArray(exp.participantIds)
+            ? {
+                ...exp,
+                participantIds: exp.participantIds.filter((pid) => pid !== id),
+              }
+            : exp
+        ),
+        activityLog: removedPerson
+          ? [
+              createLogEntry(`Se eliminó a ${removedPerson.name} del grupo`),
+              ...(prev.activityLog || []),
+            ].slice(0, 60)
+          : prev.activityLog,
+      };
+    });
+  };
+
+  const commitExpensePayload = (payload, payerLabelForLog) => {
+    if (editingExpenseId) {
+      setState((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((exp) =>
+          exp.id === editingExpenseId ? { ...exp, ...payload } : exp
+        ),
+        activityLog: [
+          createLogEntry(
+            `Editó "${payload.description}" (${formatARS(payload.amount)} • ${payerLabelForLog})`
+          ),
+          ...(prev.activityLog || []),
+        ].slice(0, 60),
+      }));
+      setEditingExpenseId(null);
+      showToast('Gasto actualizado');
+    } else {
+      const newExp = {
+        id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ...payload,
+      };
+      setState((prev) => ({
+        ...prev,
+        expenses: [newExp, ...prev.expenses],
+        activityLog: [
+          createLogEntry(
+            `${payerLabelForLog} cargó "${payload.description}" (${formatARS(payload.amount)})`
+          ),
+          ...(prev.activityLog || []),
+        ].slice(0, 60),
+      }));
+      showToast('Ticket guardado');
+    }
+
+    setExpenseDesc('');
+    setExpenseAmountDigits('');
+    setPayerMode('single');
+    setMultiPayerDigits({});
+    setExpenseType('general');
+    setCustomSplitMode('equal');
+    setCustomParticipantIds([]);
+    setExactAmountsDigits({});
   };
 
   const handleSaveExpense = (e) => {
@@ -1205,9 +1437,10 @@ export default function App() {
       }
     }
 
+    const roundedAmount = Math.round(cleanAmount);
     const payload = {
       description: desc,
-      amount: Math.round(cleanAmount),
+      amount: roundedAmount,
       payerId: primaryPayerId,
       payers: payersList,
       type: expenseType,
@@ -1219,47 +1452,39 @@ export default function App() {
         ? 'varios'
         : state.participants.find((p) => p.id === primaryPayerId)?.name || 'alguien';
 
-    if (editingExpenseId) {
-      setState((prev) => ({
-        ...prev,
-        expenses: prev.expenses.map((exp) =>
-          exp.id === editingExpenseId ? { ...exp, ...payload } : exp
-        ),
-        activityLog: [
-          createLogEntry(
-            `Editó "${desc}" (${formatARS(cleanAmount)} • ${payerLabelForLog})`
-          ),
-          ...(prev.activityLog || []),
-        ].slice(0, 60),
-      }));
-      setEditingExpenseId(null);
-      showToast('Gasto actualizado');
-    } else {
-      const newExp = {
-        id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        ...payload,
-      };
-      setState((prev) => ({
-        ...prev,
-        expenses: [newExp, ...prev.expenses],
-        activityLog: [
-          createLogEntry(
-            `${payerLabelForLog} cargó "${desc}" (${formatARS(cleanAmount)})`
-          ),
-          ...(prev.activityLog || []),
-        ].slice(0, 60),
-      }));
-      showToast('Ticket guardado');
+    // 4. Poka-Yoke de "dedo gordo": detectar outlier > 3.5x promedio o > $250.000 siendo el primer ticket
+    const otherExpenses = editingExpenseId
+      ? state.expenses.filter((exp) => exp.id !== editingExpenseId)
+      : state.expenses;
+
+    let isOutlier = false;
+    let avgAmount = 0;
+
+    if (otherExpenses.length > 0) {
+      avgAmount =
+        otherExpenses.reduce((acc, exp) => acc + exp.amount, 0) /
+        otherExpenses.length;
+      if (roundedAmount > avgAmount * 3.5 && roundedAmount >= 20000) {
+        isOutlier = true;
+      }
+    } else if (roundedAmount > 250000) {
+      isOutlier = true;
     }
 
-    setExpenseDesc('');
-    setExpenseAmountDigits('');
-    setPayerMode('single');
-    setMultiPayerDigits({});
-    setExpenseType('general');
-    setCustomSplitMode('equal');
-    setCustomParticipantIds([]);
-    setExactAmountsDigits({});
+    if (isOutlier) {
+      setOutlierConfirm({
+        desc,
+        amount: roundedAmount,
+        avg: avgAmount,
+        onConfirm: () => {
+          setOutlierConfirm(null);
+          commitExpensePayload(payload, payerLabelForLog);
+        },
+      });
+      return;
+    }
+
+    commitExpensePayload(payload, payerLabelForLog);
   };
 
   const startEditExpense = (exp) => {
@@ -1421,7 +1646,6 @@ export default function App() {
     });
 
     expenses.forEach((exp) => {
-      // Sumar lo que puso cada pagador (soporta 1 o varios pagadores)
       const payers = getNormalizedPayers(exp);
       payers.forEach((py) => {
         if (paidMap[py.participantId] !== undefined) {
@@ -1883,9 +2107,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Segunda fila del header:
-              - Fuera de sala: selector Asado vs General/Evento
-              - Dentro de sala: modo fijo + estado de bloqueo + botón Salir de sala */}
+          {/* Segunda fila del header */}
           {!roomId ? (
             <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
               <button
@@ -1952,18 +2174,18 @@ export default function App() {
         {/* Toast flotante (con soporte para botón Deshacer) */}
         {toast && (
           <div
-            className={`fixed top-28 left-1/2 -translate-x-1/2 z-50 w-[90%] max-w-sm ${
+            className={`fixed top-28 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-sm ${
               toast.withUndo ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
             <div
-              className={`px-4 py-2.5 rounded-xl border shadow-xl text-sm font-semibold flex items-center justify-between gap-3 ${
+              className={`px-4 py-2.5 rounded-xl border shadow-xl text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 ${
                 toast.tone === 'error'
                   ? 'bg-[#1A1D23] border-[#EF4444] text-[#EF4444]'
                   : 'bg-[#1A1D23] border-[#10B981] text-[#10B981]'
               }`}
             >
-              <span className="truncate">{toast.message}</span>
+              <span className="leading-snug">{toast.message}</span>
               {toast.withUndo && deletedBackup && (
                 <button
                   type="button"
@@ -2005,7 +2227,7 @@ export default function App() {
                   },
                   {
                     key: 'adultsBig',
-                    title: 'De buen comer',
+                    title: 'Adultos (de buen comer)',
                     sub: '~650g carne c/u',
                   },
                   {
@@ -2054,12 +2276,13 @@ export default function App() {
                 </p>
                 {[
                   { key: 'achuras', label: 'Achuras (chorizo / morcilla)' },
-                  { key: 'panEnsalada', label: 'Pan y Ensalada' },
-                  { key: 'alcohol', label: 'Bebidas con alcohol (fernet / birra)' },
+                  { key: 'pan', label: 'Pan' },
+                  { key: 'ensalada', label: 'Ensalada' },
+                  { key: 'alcohol', label: 'Bebidas con alcohol' },
                   { key: 'gaseosas', label: 'Gaseosas / Agua' },
                   { key: 'hielo', label: 'Hielo' },
                 ].map((opt) => {
-                  const active = state.calc.options[opt.key];
+                  const active = Boolean(state.calc.options[opt.key]);
                   return (
                     <button
                       key={opt.key}
@@ -2086,7 +2309,7 @@ export default function App() {
                 })}
               </div>
 
-              {/* Checklist de compras */}
+              {/* Checklist de compras + Asignación de responsable (Kanban de compras) */}
               <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -2108,49 +2331,87 @@ export default function App() {
                   <div className="space-y-2">
                     {shoppingList.map((item) => {
                       const checked = !!state.calc.checkedItems[item.id];
+                      const assignedId = state.calc.assignedItems?.[item.id] || '';
                       return (
-                        <button
+                        <div
                           key={item.id}
-                          type="button"
-                          onClick={() => toggleCheckedItem(item.id)}
-                          className={`w-full flex items-center justify-between gap-3 p-3 rounded-xl border text-left transition active:scale-[0.99] ${
+                          className={`p-3 rounded-xl border transition ${
                             checked
-                              ? 'bg-[#121417]/60 border-[#2A2E37] opacity-60'
+                              ? 'bg-[#121417]/60 border-[#2A2E37] opacity-65'
                               : 'bg-[#121417] border-[#2A2E37]'
                           }`}
                         >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div
-                              className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 border ${
-                                checked
-                                  ? 'bg-[#10B981] border-[#10B981] text-[#121417]'
-                                  : 'border-[#2A2E37] bg-[#1A1D23]'
-                              }`}
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleCheckedItem(item.id)}
+                              className="flex items-center gap-3 min-w-0 flex-1 text-left active:opacity-80"
                             >
-                              {checked && <Check className="w-4 h-4 stroke-[3]" />}
-                            </div>
-                            <span className="text-lg leading-none">{item.emoji}</span>
-                            <div className="min-w-0">
-                              <p
-                                className={`text-sm font-medium truncate ${
-                                  checked ? 'line-through text-gray-400' : 'text-[#F3F4F6]'
+                              <div
+                                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 border ${
+                                  checked
+                                    ? 'bg-[#10B981] border-[#10B981] text-[#121417]'
+                                    : 'border-[#2A2E37] bg-[#1A1D23]'
                                 }`}
                               >
-                                {item.label}
-                              </p>
-                              <p className="text-[11px] text-gray-500">{item.category}</p>
-                            </div>
+                                {checked && <Check className="w-4 h-4 stroke-[3]" />}
+                              </div>
+                              <span className="text-lg leading-none">{item.emoji}</span>
+                              <div className="min-w-0">
+                                <p
+                                  className={`text-sm font-medium truncate ${
+                                    checked
+                                      ? 'line-through text-gray-400'
+                                      : 'text-[#F3F4F6]'
+                                  }`}
+                                >
+                                  {item.label}
+                                </p>
+                                <p className="text-[11px] text-gray-500">
+                                  {item.category}
+                                </p>
+                              </div>
+                            </button>
+
+                            <span
+                              className={`text-sm font-extrabold shrink-0 px-2.5 py-1 rounded-lg ${
+                                checked
+                                  ? 'bg-[#1A1D23] text-gray-400'
+                                  : 'bg-[#F97316]/15 text-[#F97316]'
+                              }`}
+                            >
+                              {item.qtyText}
+                            </span>
                           </div>
-                          <span
-                            className={`text-sm font-extrabold shrink-0 px-2.5 py-1 rounded-lg ${
-                              checked
-                                ? 'bg-[#1A1D23] text-gray-400'
-                                : 'bg-[#F97316]/15 text-[#F97316]'
-                            }`}
-                          >
-                            {item.qtyText}
-                          </span>
-                        </button>
+
+                          {/* Selector de responsable cuando hay participantes cargados */}
+                          {state.participants.length > 0 && (
+                            <div className="mt-2 pt-2 border-t border-[#2A2E37]/60 flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-gray-400 flex items-center gap-1">
+                                <ShoppingBag className="w-3 h-3 text-[#F97316]" />
+                                <span>Responsable:</span>
+                              </span>
+                              <select
+                                value={assignedId}
+                                onChange={(e) =>
+                                  assignShoppingItem(item.id, e.target.value)
+                                }
+                                className={`bg-[#1A1D23] border rounded-lg px-2 py-1 text-[11px] font-bold focus:outline-none focus:border-[#F97316] ${
+                                  assignedId
+                                    ? 'border-[#10B981]/50 text-[#10B981]'
+                                    : 'border-[#2A2E37] text-gray-400'
+                                }`}
+                              >
+                                <option value="">Sin asignar</option>
+                                {state.participants.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -2212,30 +2473,75 @@ export default function App() {
                 </div>
               )}
 
-              {/* 1. Gestión de participantes */}
+              {/* Recordatorio de compras asignadas desde la Calculadora */}
+              {!state.isClosed && assignedShoppingReminders.length > 0 && (
+                <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
+                      <ShoppingBag className="w-3.5 h-3.5 text-[#F97316]" />
+                      <span>Compras asignadas (tocá para cargar ticket)</span>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {assignedShoppingReminders.map((rem) => (
+                      <button
+                        key={rem.id}
+                        type="button"
+                        onClick={() => handlePrefillFromAssignedItem(rem)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1.5 transition active:scale-95 ${
+                          rem.alreadyLoaded
+                            ? 'bg-[#10B981]/10 border-[#10B981]/40 text-[#10B981]'
+                            : 'bg-[#121417] border-[#2A2E37] text-gray-200 hover:border-[#F97316]'
+                        }`}
+                      >
+                        <span>{rem.emoji}</span>
+                        <span>
+                          {rem.assigneeName}: {rem.shortName}
+                        </span>
+                        {rem.alreadyLoaded && <Check className="w-3 h-3 stroke-[3]" />}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 1. Gestión de participantes (con carga por lote separada por comas/líneas) */}
               <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3">
-                <h3 className="text-sm font-bold flex items-center gap-2">
-                  <UserPlus className="w-4 h-4 text-[#F97316]" />
-                  Participantes ({state.participants.length})
-                </h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold flex items-center gap-2">
+                    <UserPlus className="w-4 h-4 text-[#F97316]" />
+                    Participantes ({state.participants.length})
+                  </h3>
+                  {!state.isClosed && (
+                    <span className="text-[10px] text-gray-400">
+                      Podés pegar varios con comas
+                    </span>
+                  )}
+                </div>
 
                 {!state.isClosed && (
                   <form onSubmit={handleAddParticipant} className="space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div
+                      className={`grid gap-2 ${
+                        isBatchNamesInput ? 'grid-cols-1' : 'grid-cols-2'
+                      }`}
+                    >
                       <input
                         type="text"
                         value={newName}
                         onChange={(e) => setNewName(e.target.value)}
-                        placeholder="Nombre (ej: Valen)"
+                        placeholder="Ej: Valen o Valen, Juan, Lucas"
                         className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
                       />
-                      <input
-                        type="text"
-                        value={newAlias}
-                        onChange={(e) => setNewAlias(e.target.value)}
-                        placeholder="Alias/CBU (opcional)"
-                        className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
-                      />
+                      {!isBatchNamesInput && (
+                        <input
+                          type="text"
+                          value={newAlias}
+                          onChange={(e) => setNewAlias(e.target.value)}
+                          placeholder="Alias/CBU (opcional)"
+                          className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                        />
+                      )}
                     </div>
 
                     {state.mode === 'asado' ? (
@@ -2250,13 +2556,21 @@ export default function App() {
                           }`}
                         >
                           <Wine className="w-3.5 h-3.5" />
-                          <span>{newDrinks ? 'Toma alcohol' : 'No toma alcohol'}</span>
+                          <span>
+                            {newDrinks
+                              ? isBatchNamesInput
+                                ? 'Toman alcohol'
+                                : 'Toma alcohol'
+                              : isBatchNamesInput
+                                ? 'No toman alcohol'
+                                : 'No toma alcohol'}
+                          </span>
                         </button>
                         <button
                           type="submit"
                           className="px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
                         >
-                          + Sumar
+                          {isBatchNamesInput ? '+ Sumar todos' : '+ Sumar'}
                         </button>
                       </div>
                     ) : (
@@ -2264,7 +2578,9 @@ export default function App() {
                         type="submit"
                         className="w-full py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
                       >
-                        + Sumar participante
+                        {isBatchNamesInput
+                          ? '+ Sumar todos los participantes'
+                          : '+ Sumar participante'}
                       </button>
                     )}
                   </form>
@@ -2374,6 +2690,27 @@ export default function App() {
                     )}
                   </div>
 
+                  {/* Chips SMED (solo en modo Asado) */}
+                  {state.mode === 'asado' && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {SMED_CHIPS.map((chip) => (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => handleApplySmedChip(chip)}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1 active:scale-95 transition ${
+                            expenseDesc === chip.label
+                              ? 'bg-[#F97316]/20 border-[#F97316] text-[#F97316]'
+                              : 'bg-[#121417] border-[#2A2E37] text-gray-300 hover:border-[#F97316]/60'
+                          }`}
+                        >
+                          <span>{chip.emoji}</span>
+                          <span>{chip.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Descripción + Monto con separador de miles y botón +000 */}
                   <div className="space-y-2">
                     <input
@@ -2382,7 +2719,7 @@ export default function App() {
                       onChange={(e) => setExpenseDesc(e.target.value)}
                       placeholder={
                         state.mode === 'asado'
-                          ? 'Ej: Carnicería, Escabio, Hielo...'
+                          ? 'Ej: Carnicería, Alcohol, Hielo...'
                           : 'Ej: Cena, Nafta, Airbnb, Regalo...'
                       }
                       className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-3 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
@@ -2394,6 +2731,7 @@ export default function App() {
                           $
                         </span>
                         <input
+                          ref={amountInputRef}
                           type="text"
                           inputMode="numeric"
                           value={formattedAmountDisplay}
@@ -3165,7 +3503,7 @@ export default function App() {
                         </div>
 
                         {t.toAlias && !isPaid && (
-                          <div className="flex items-center justify-between gap-2 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2">
+                          <div className="flex items-center justify-between gap-2 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5">
                             <div className="min-w-0">
                               <p className="text-[10px] text-gray-400 uppercase">
                                 Alias / CBU de {t.toName}
@@ -3177,7 +3515,11 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() =>
-                                copyToClipboard(t.toAlias, `Alias de ${t.toName} copiado`)
+                                copyToClipboard(
+                                  t.toAlias,
+                                  `Alias copiado — Transferí ${formatARS(t.amount)} a ${t.toName}`,
+                                  3800
+                                )
                               }
                               className="px-3 py-1.5 rounded-lg bg-[#1A1D23] border border-[#2A2E37] text-xs font-bold text-[#F97316] flex items-center gap-1.5 shrink-0 active:scale-95 transition"
                             >
@@ -3300,6 +3642,51 @@ export default function App() {
           </div>
         </nav>
       </div>
+
+      {/* Modal Poka-Yoke: Alerta de dedo gordo (Outlier) */}
+      {outlierConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#1A1D23] border border-[#F97316]/60 rounded-2xl p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#F97316]/15 text-[#F97316] flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-[#F3F4F6]">
+                  ¿Revisaste bien el monto?
+                </h3>
+                <p className="text-xs text-gray-300 leading-relaxed">
+                  Vas a cargar{' '}
+                  <strong className="text-[#F97316]">
+                    {formatARS(outlierConfirm.amount)}
+                  </strong>{' '}
+                  por <strong className="text-[#F3F4F6]">"{outlierConfirm.desc}"</strong>
+                  {outlierConfirm.avg > 0
+                    ? ` (es bastante más alto que el promedio de ${formatARS(outlierConfirm.avg)} de los demás tickets).`
+                    : '.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setOutlierConfirm(null)}
+                className="py-3 rounded-xl bg-[#121417] border border-[#2A2E37] text-sm font-bold text-gray-300 active:scale-95 transition"
+              >
+                Corregir
+              </button>
+              <button
+                type="button"
+                onClick={outlierConfirm.onConfirm}
+                className="py-3 rounded-xl bg-[#F97316] text-[#121417] text-sm font-extrabold active:scale-95 transition"
+              >
+                Sí, está bien
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal: Sala Compartida en Tiempo Real */}
       {showRoomModal && (
