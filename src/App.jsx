@@ -13,7 +13,6 @@ import {
   Wine,
   UserPlus,
   RotateCcw,
-  Share2,
   AlertTriangle,
   ArrowRight,
   Flame,
@@ -27,7 +26,6 @@ import {
   DollarSign,
   Radio,
   LogOut,
-  RefreshCw,
   Lock,
   Unlock,
   CheckCircle2,
@@ -44,29 +42,33 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 const STORAGE_KEY = 'no_me_robes_raton_v2';
 const HISTORY_STORAGE_KEY = 'no_me_robes_raton_history_v1';
 
+const MAX_PARTICIPANT_NAME_LEN = 20;
+const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
 const DEFAULT_TITLES = {
   asado: 'Asado',
-  general: 'Juntada / Viaje',
+  general: 'General',
 };
 
 const SMED_CHIPS = [
   { id: 'carniceria', emoji: '🥩', label: 'Carnicería', type: 'general' },
   { id: 'alcohol', emoji: '🍺', label: 'Alcohol', type: 'alcohol' },
+  { id: 'papas', emoji: '🍟', label: 'Papas fritas', type: 'general' },
   { id: 'hielo', emoji: '🧊', label: 'Hielo', type: 'general' },
   { id: 'carbon', emoji: '🪵', label: 'Carbón', type: 'general' },
   { id: 'pan', emoji: '🥖', label: 'Pan', type: 'general' },
 ];
 
 const DEFAULT_STATE = {
-  hasSelectedMode: false, // Pantalla inicial de selección de modo
+  hasSelectedMode: false,
   mode: 'asado', // 'asado' | 'general'
   eventTitle: 'Asado',
   isCustomTitle: false,
   activeTab: 'calc', // 'calc' | 'expenses' | 'summary'
   roundTo100: false,
   isClosed: false,
-  paidTransfers: {}, // { [transferKey]: true }
-  activityLog: [], // [{ id, text, time }]
+  paidTransfers: {},
+  activityLog: [],
   calc: {
     adultsNormal: 4,
     adultsBig: 2,
@@ -75,12 +77,13 @@ const DEFAULT_STATE = {
       achuras: true,
       pan: true,
       ensalada: true,
+      papasFritas: false,
       alcohol: true,
       gaseosas: true,
       hielo: true,
     },
     checkedItems: {},
-    assignedItems: {}, // { [itemId]: participantId }
+    assignedItems: {},
   },
   participants: [],
   expenses: [],
@@ -126,11 +129,20 @@ const formatDateAR = (isoString) => {
   }
 };
 
+const sanitizeRoomCode = (raw) =>
+  raw
+    ? raw
+        .trim()
+        .toUpperCase()
+        .replace(/.*SALA=/, '')
+        .replace(/[^A-Z0-9-]/g, '')
+        .slice(0, 20)
+    : '';
+
 const getRoomFromURL = () => {
   try {
     const params = new URLSearchParams(window.location.search);
-    const raw = params.get('sala');
-    return raw ? raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '') : '';
+    return sanitizeRoomCode(params.get('sala'));
   } catch {
     return '';
   }
@@ -151,9 +163,11 @@ const setRoomInURL = (code) => {
 };
 
 const generateRoomCode = () => {
-  const num = Math.floor(100 + Math.random() * 900);
-  const letters = Math.random().toString(36).substring(2, 4).toUpperCase();
-  return `RATON-${num}${letters}`;
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += ROOM_ALPHABET[Math.floor(Math.random() * ROOM_ALPHABET.length)];
+  }
+  return code;
 };
 
 const normalizeCalcOptions = (rawOptions = {}) => {
@@ -170,6 +184,10 @@ const normalizeCalcOptions = (rawOptions = {}) => {
       typeof rawOptions.ensalada === 'boolean'
         ? rawOptions.ensalada
         : legacyPanEnsalada ?? DEFAULT_STATE.calc.options.ensalada,
+    papasFritas:
+      typeof rawOptions.papasFritas === 'boolean'
+        ? rawOptions.papasFritas
+        : DEFAULT_STATE.calc.options.papasFritas,
   };
 };
 
@@ -222,7 +240,6 @@ const mergeRemoteData = (prev, remoteData) => {
   };
 };
 
-// Normaliza los pagadores de un ticket (soporta formato nuevo `payers` y formato viejo `payerId`)
 const getNormalizedPayers = (exp) => {
   if (Array.isArray(exp.payers) && exp.payers.length > 0) {
     return exp.payers
@@ -256,7 +273,6 @@ export default function App() {
           ? 'expenses'
           : parsed.activeTab || (mode === 'general' ? 'expenses' : 'calc');
 
-      // Si ya tenía actividad previa guardada, respetarla; si no, mostrar pantalla inicial
       const inferredSelected =
         typeof parsed.hasSelectedMode === 'boolean'
           ? parsed.hasSelectedMode
@@ -322,6 +338,7 @@ export default function App() {
   const [showLogPanel, setShowLogPanel] = useState(false);
 
   const [showResetModal, setShowResetModal] = useState(false);
+  const [resetConfirmInput, setResetConfirmInput] = useState('');
   const [showSaveHistoryModal, setShowSaveHistoryModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [historyTitle, setHistoryTitle] = useState('');
@@ -331,7 +348,7 @@ export default function App() {
   const [expandedBalanceIds, setExpandedBalanceIds] = useState({});
 
   // Poka-Yoke: confirmación de outlier ("dedo gordo")
-  const [outlierConfirm, setOutlierConfirm] = useState(null); // { desc, amount, avg, onConfirm }
+  const [outlierConfirm, setOutlierConfirm] = useState(null);
 
   // Edición de título de actividad
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -344,16 +361,16 @@ export default function App() {
   const [editingParticipantId, setEditingParticipantId] = useState(null);
   const [editAliasValue, setEditAliasValue] = useState('');
 
-  // Formulario de ticket: descripción, monto, quién puso la plata y quiénes pagan
+  // Formulario de ticket
   const [expenseDesc, setExpenseDesc] = useState('');
   const [expenseAmountDigits, setExpenseAmountDigits] = useState('');
-  const [payerMode, setPayerMode] = useState('single'); // 'single' | 'multiple'
+  const [payerMode, setPayerMode] = useState('single');
   const [expensePayerId, setExpensePayerId] = useState('');
   const [multiPayerDigits, setMultiPayerDigits] = useState({});
 
-  const [expenseType, setExpenseType] = useState('general'); // 'general' | 'alcohol' | 'custom'
+  const [expenseType, setExpenseType] = useState('general');
   const [customParticipantIds, setCustomParticipantIds] = useState([]);
-  const [customSplitMode, setCustomSplitMode] = useState('equal'); // 'equal' | 'exact'
+  const [customSplitMode, setCustomSplitMode] = useState('equal');
   const [exactAmountsDigits, setExactAmountsDigits] = useState({});
   const [editingExpenseId, setEditingExpenseId] = useState(null);
 
@@ -365,7 +382,6 @@ export default function App() {
     [state.participants]
   );
 
-  // Detecta si se ingresaron varios nombres separados por coma o salto de línea
   const isBatchNamesInput = useMemo(() => {
     const parts = newName
       .split(/[\n,;]+/)
@@ -468,7 +484,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId]);
 
-  // Guardado local y sincronización hacia Supabase
   useEffect(() => {
     if (!roomId) {
       try {
@@ -554,8 +569,12 @@ export default function App() {
 
   // Si se bloquea la sala, cancelar cualquier edición activa
   useEffect(() => {
-    if (state.isClosed && editingExpenseId) {
-      cancelEditExpense();
+    if (state.isClosed) {
+      if (editingExpenseId) cancelEditExpense();
+      if (editingParticipantId) {
+        setEditingParticipantId(null);
+        setEditAliasValue('');
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.isClosed]);
@@ -604,11 +623,22 @@ export default function App() {
   };
 
   const handleCreateRoom = async () => {
-    const newCode = generateRoomCode();
     setRoomStatus('connecting');
     try {
+      let targetCode = generateRoomCode();
+      // Verificación rápida anti-colisión
+      const { data: existing } = await supabase
+        .from('juntadas')
+        .select('id')
+        .eq('id', targetCode)
+        .maybeSingle();
+
+      if (existing) {
+        targetCode = generateRoomCode();
+      }
+
       const initialLog = [
-        createLogEntry(`Se creó la sala compartida ${newCode}`),
+        createLogEntry(`Se creó la sala compartida ${targetCode}`),
         ...(state.activityLog || []),
       ].slice(0, 60);
 
@@ -618,7 +648,7 @@ export default function App() {
       });
 
       const { error } = await supabase.from('juntadas').upsert({
-        id: newCode,
+        id: targetCode,
         data: nextPayload,
         updated_at: new Date().toISOString(),
       });
@@ -629,11 +659,11 @@ export default function App() {
         hasSelectedMode: true,
         activityLog: initialLog,
       }));
-      setRoomInURL(newCode);
-      setRoomId(newCode);
+      setRoomInURL(targetCode);
+      setRoomId(targetCode);
       setShowRoomModal(false);
-      const shareUrl = getRoomShareURL(newCode);
-      copyToClipboard(shareUrl, `¡Sala ${newCode} creada y link copiado!`);
+      const shareUrl = getRoomShareURL(targetCode);
+      copyToClipboard(shareUrl, `¡Sala ${targetCode} creada y link copiado!`);
     } catch (err) {
       console.error('Error creando sala:', err);
       setRoomStatus('error');
@@ -643,14 +673,10 @@ export default function App() {
 
   const handleJoinRoom = (e) => {
     e.preventDefault();
-    const cleaned = joinCodeInput
-      .trim()
-      .toUpperCase()
-      .replace(/.*SALA=/, '')
-      .replace(/[^A-Z0-9-]/g, '');
+    const cleaned = sanitizeRoomCode(joinCodeInput);
 
-    if (!cleaned || cleaned.length < 4) {
-      showToast('Ingresá un código de sala válido (ej: RATON-123AB)', 'error');
+    if (!cleaned || cleaned.length < 3) {
+      showToast('Ingresá un código de sala válido', 'error');
       return;
     }
 
@@ -660,28 +686,6 @@ export default function App() {
     setJoinCodeInput('');
     setShowRoomModal(false);
     showToast(`Conectando a sala ${cleaned}...`);
-  };
-
-  const handleForceRefreshRoom = async () => {
-    if (!roomId) return;
-    setRoomStatus('syncing');
-    try {
-      const { data, error } = await supabase
-        .from('juntadas')
-        .select('data')
-        .eq('id', roomId)
-        .maybeSingle();
-      if (error) throw error;
-      if (data?.data) {
-        isRemoteUpdateRef.current = true;
-        setState((prev) => mergeRemoteData(prev, data.data));
-        showToast('Sala actualizada');
-      }
-      setRoomStatus('connected');
-    } catch {
-      setRoomStatus('error');
-      showToast('Error al actualizar', 'error');
-    }
   };
 
   const handleLeaveRoom = () => {
@@ -813,6 +817,19 @@ export default function App() {
       });
     }
 
+    if (options.papasFritas) {
+      const papasKg = roundQty(Math.max(0.5, totalAdults * 0.2 + kids * 0.12), 1);
+      items.push({
+        id: 'papas-fritas',
+        category: 'Guarnición',
+        shortName: 'Papas fritas',
+        expenseType: 'general',
+        label: 'Papas fritas (congeladas / papa)',
+        qtyText: `${papasKg} kg`,
+        emoji: '🍟',
+      });
+    }
+
     if (options.alcohol && totalAdults > 0) {
       const cervezaL = roundQty(adultsNormal * 0.8 + adultsBig * 1.2, 1);
       const fernetBottles = Math.max(1, Math.ceil(totalAdults / 6));
@@ -880,7 +897,6 @@ export default function App() {
     return items;
   }, [state.calc]);
 
-  // Ítems asignados a responsables en la Calculadora para recordarlos en Gastos
   const assignedShoppingReminders = useMemo(() => {
     if (state.mode !== 'asado') return [];
     const assignedMap = state.calc.assignedItems || {};
@@ -1130,7 +1146,7 @@ export default function App() {
 
     const rawNames = newName
       .split(/[\n,;]+/)
-      .map((s) => s.trim())
+      .map((s) => s.trim().slice(0, MAX_PARTICIPANT_NAME_LEN).trim())
       .filter(Boolean);
 
     if (rawNames.length === 0) {
@@ -1169,18 +1185,26 @@ export default function App() {
       return;
     }
 
-    const logText =
-      addedPeople.length === 1
-        ? `Se sumó ${addedPeople[0].name} al grupo`
-        : `Se sumaron ${addedPeople.map((p) => p.name).join(', ')} al grupo`;
+    const logEntries = [];
+    if (addedPeople.length === 1) {
+      logEntries.push(createLogEntry(`Se sumó ${addedPeople[0].name} al grupo`));
+      if (addedPeople[0].alias) {
+        logEntries.push(
+          createLogEntry(`Se cargó el alias de ${addedPeople[0].name}`)
+        );
+      }
+    } else {
+      logEntries.push(
+        createLogEntry(
+          `Se sumaron ${addedPeople.map((p) => p.name).join(', ')} al grupo`
+        )
+      );
+    }
 
     setState((prev) => ({
       ...prev,
       participants: [...prev.participants, ...addedPeople],
-      activityLog: [
-        createLogEntry(logText),
-        ...(prev.activityLog || []),
-      ].slice(0, 60),
+      activityLog: [...logEntries, ...(prev.activityLog || [])].slice(0, 60),
     }));
 
     if (expenseType === 'custom' && customSplitMode === 'equal') {
@@ -1228,11 +1252,32 @@ export default function App() {
   };
 
   const saveParticipantAlias = (id) => {
+    if (state.isClosed) {
+      showToast('Las cuentas están cerradas. Reabrilas para editar.', 'error');
+      return;
+    }
+    const target = state.participants.find((p) => p.id === id);
+    const nextAlias = editAliasValue.trim();
+    const prevAlias = (target?.alias || '').trim();
+
     setState((prev) => ({
       ...prev,
       participants: prev.participants.map((p) =>
-        p.id === id ? { ...p, alias: editAliasValue.trim() } : p
+        p.id === id ? { ...p, alias: nextAlias } : p
       ),
+      activityLog:
+        target && nextAlias !== prevAlias
+          ? [
+              createLogEntry(
+                nextAlias
+                  ? prevAlias
+                    ? `Se actualizó el alias de ${target.name}`
+                    : `Se agregó el alias de ${target.name}`
+                  : `Se borró el alias de ${target.name}`
+              ),
+              ...(prev.activityLog || []),
+            ].slice(0, 60)
+          : prev.activityLog,
     }));
     setEditingParticipantId(null);
     setEditAliasValue('');
@@ -1357,7 +1402,6 @@ export default function App() {
       return;
     }
 
-    // 1. Determinar monto total si se autocalcula desde pagadores o consumidores exactos
     if (!cleanAmount) {
       if (payerMode === 'multiple' && multiPayersSum > 0) {
         cleanAmount = multiPayersSum;
@@ -1375,7 +1419,6 @@ export default function App() {
       return;
     }
 
-    // 2. Validar quién puso la plata (1 pagador vs múltiples pagadores)
     let payersList = [];
     let primaryPayerId = expensePayerId;
 
@@ -1408,7 +1451,6 @@ export default function App() {
       ];
     }
 
-    // 3. Validar quiénes pagan (consumen) este ticket
     if (expenseType === 'custom' && customSplitMode === 'exact') {
       if (exactAmountsSum <= 0) {
         showToast('Ingresá al menos un monto por persona', 'error');
@@ -1466,7 +1508,6 @@ export default function App() {
         ? 'varios'
         : state.participants.find((p) => p.id === primaryPayerId)?.name || 'alguien';
 
-    // 4. Poka-Yoke de "dedo gordo": detectar outlier > 3.5x promedio o > $250.000 siendo el primer ticket
     const otherExpenses = editingExpenseId
       ? state.expenses.filter((exp) => exp.id !== editingExpenseId)
       : state.expenses;
@@ -1837,6 +1878,9 @@ export default function App() {
     [settlement.transfers, state.paidTransfers]
   );
 
+  const unpaidTransfersCount = settlement.transfers.length - paidTransfersCount;
+  const isResetBlockedByClosedUnpaid = state.isClosed && unpaidTransfersCount > 0;
+
   const toggleBalanceDetails = (participantId) => {
     setExpandedBalanceIds((prev) => ({
       ...prev,
@@ -1953,7 +1997,7 @@ export default function App() {
       lines.push('', `📲 Link de la sala en vivo: ${getRoomShareURL(roomId)}`);
     }
 
-    copyToClipboard(lines.join('\n'), '¡Resumen copiado para el grupo!');
+    copyToClipboard(lines.join('\n'), '¡Resumen copiado para WhatsApp!');
   };
 
   // ==================== HISTORIAL DE JUNTADAS ====================
@@ -2023,10 +2067,28 @@ export default function App() {
 
   // ==================== REINICIAR JUNTADA ====================
   const openResetModal = () => {
+    if (isResetBlockedByClosedUnpaid) {
+      showToast(
+        `Faltan marcar ${unpaidTransfersCount} ${
+          unpaidTransfersCount === 1 ? 'transferencia pagada' : 'transferencias pagadas'
+        } antes de reiniciar`,
+        'error',
+        3200
+      );
+      return;
+    }
+    setResetConfirmInput('');
     setShowResetModal(true);
   };
 
   const confirmReset = () => {
+    if (isResetBlockedByClosedUnpaid) return;
+
+    if (roomId && resetConfirmInput.trim().toUpperCase() !== 'BORRAR') {
+      showToast('Escribí BORRAR para confirmar el reinicio', 'error');
+      return;
+    }
+
     if (roomId) {
       const nextState = {
         ...DEFAULT_STATE,
@@ -2041,7 +2103,6 @@ export default function App() {
       setTitleDraft(DEFAULT_TITLES[state.mode]);
       showToast('Sala reiniciada desde cero');
     } else {
-      // Vuelve a la pantalla inicial de selección de modo
       setState(DEFAULT_STATE);
       setTitleDraft(DEFAULT_TITLES.asado);
       localStorage.removeItem(STORAGE_KEY);
@@ -2050,6 +2111,7 @@ export default function App() {
 
     setIsEditingTitle(false);
     setShowResetModal(false);
+    setResetConfirmInput('');
     setEditingExpenseId(null);
     setDeletedBackup(null);
     setExpandedBalanceIds({});
@@ -2083,7 +2145,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#121417] text-[#F3F4F6] flex flex-col items-center">
-      {/* Toast flotante (con soporte para botón Deshacer) */}
+      {/* Toast flotante */}
       {toast && (
         <div
           className={`fixed top-6 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-sm ${
@@ -2112,50 +2174,50 @@ export default function App() {
         </div>
       )}
 
-      {/* ==================== PANTALLA INICIAL DE ELECCIÓN DE MODO ==================== */}
+      {/* ==================== PANTALLA INICIAL COMPACTA ==================== */}
       {showOnboardingScreen ? (
-        <div className="w-full max-w-md min-h-screen flex flex-col justify-between px-5 py-8">
-          {/* Header mínimo superior */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-2xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-xl shadow-sm">
-                🐭
+        <div className="w-full max-w-md min-h-screen flex flex-col justify-center px-5 py-6">
+          <div className="space-y-5">
+            {/* Marca + acceso a historial */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-xl shadow-sm">
+                  🐭
+                </div>
+                <div>
+                  <h1 className="text-sm font-extrabold tracking-tight text-[#F3F4F6]">
+                    no me robes <span className="text-[#F97316]">ratón</span>
+                  </h1>
+                  <p className="text-[11px] text-gray-400">
+                    Cuentas claras, amistad intacta
+                  </p>
+                </div>
               </div>
-              <div>
-                <h1 className="text-sm font-extrabold tracking-tight text-[#F3F4F6]">
-                  no me robes <span className="text-[#F97316]">ratón</span>
-                </h1>
-                <p className="text-[11px] text-gray-400">
-                  Cuentas claras, amistad intacta
-                </p>
-              </div>
+
+              {history.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryModal(true)}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1A1D23] border border-[#2A2E37] text-xs font-bold text-gray-200 hover:border-[#F97316]/60 active:scale-95 transition"
+                >
+                  <History className="w-3.5 h-3.5 text-[#F97316]" />
+                  <span>Historial ({history.length})</span>
+                </button>
+              )}
             </div>
 
-            {history.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowHistoryModal(true)}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1A1D23] border border-[#2A2E37] text-xs font-bold text-gray-200 hover:border-[#F97316]/60 active:scale-95 transition"
-              >
-                <History className="w-3.5 h-3.5 text-[#F97316]" />
-                <span>Historial ({history.length})</span>
-              </button>
-            )}
-          </div>
-
-          {/* Cuerpo central: Elección de modo */}
-          <div className="space-y-5 my-auto py-6">
-            <div className="space-y-1.5">
+            {/* Título */}
+            <div className="space-y-1">
               <h2 className="text-2xl font-black tracking-tight text-[#F3F4F6]">
                 ¿Qué vamos a organizar hoy?
               </h2>
               <p className="text-xs text-gray-400 leading-relaxed">
-                Elegí el formato de la juntada para adaptar la herramienta a lo que necesitás.
+                Elegí el formato de la juntada para adaptar la herramienta.
               </p>
             </div>
 
+            {/* Tarjetas de elección de modo */}
             <div className="space-y-3">
-              {/* Tarjeta Modo Asado */}
               <button
                 type="button"
                 onClick={() => handleChooseInitialMode('asado')}
@@ -2178,7 +2240,7 @@ export default function App() {
                   <ArrowRight className="w-5 h-5 text-gray-500 group-hover:text-[#F97316] group-hover:translate-x-0.5 transition" />
                 </div>
 
-                <div className="flex flex-wrap gap-1.5 pt-1">
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
                   <span className="px-2 py-0.5 rounded-md bg-[#121417] border border-[#2A2E37] text-[10px] font-semibold text-gray-300">
                     🥩 Calcula carne, carbón y bebida
                   </span>
@@ -2188,7 +2250,6 @@ export default function App() {
                 </div>
               </button>
 
-              {/* Tarjeta Modo General */}
               <button
                 type="button"
                 onClick={() => handleChooseInitialMode('general')}
@@ -2201,7 +2262,7 @@ export default function App() {
                     </div>
                     <div>
                       <h3 className="text-base font-extrabold text-[#F3F4F6] group-hover:text-[#10B981] transition">
-                        Modo General / Evento
+                        Modo General
                       </h3>
                       <p className="text-xs text-gray-400">
                         Viajes, cenas, previas, cumpleaños o regalos
@@ -2211,7 +2272,7 @@ export default function App() {
                   <ArrowRight className="w-5 h-5 text-gray-500 group-hover:text-[#10B981] group-hover:translate-x-0.5 transition" />
                 </div>
 
-                <div className="flex flex-wrap gap-1.5 pt-1">
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
                   <span className="px-2 py-0.5 rounded-md bg-[#121417] border border-[#2A2E37] text-[10px] font-semibold text-gray-300">
                     🧾 Directo a cargar gastos
                   </span>
@@ -2221,36 +2282,36 @@ export default function App() {
                 </div>
               </button>
             </div>
-          </div>
 
-          {/* Pie: Unirse a sala existente */}
-          <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-2">
-            <p className="text-[11px] font-bold text-gray-400 flex items-center gap-1.5">
-              <Radio className="w-3.5 h-3.5 text-[#10B981]" />
-              <span>¿Ya armaron una sala en vivo?</span>
-            </p>
-            <form onSubmit={handleJoinRoom} className="flex gap-2">
-              <input
-                type="text"
-                value={joinCodeInput}
-                onChange={(e) => setJoinCodeInput(e.target.value)}
-                placeholder="Pegá el código (ej: RATON-482AB)"
-                className="flex-1 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2 text-xs font-mono uppercase text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
-              />
-              <button
-                type="submit"
-                className="px-3.5 py-2 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition shrink-0"
-              >
-                Entrar
-              </button>
-            </form>
+            {/* Unirse a sala existente */}
+            <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-2">
+              <p className="text-[11px] font-bold text-gray-400 flex items-center gap-1.5">
+                <Radio className="w-3.5 h-3.5 text-[#10B981]" />
+                <span>¿Ya armaron una sala en vivo?</span>
+              </p>
+              <form onSubmit={handleJoinRoom} className="flex gap-2">
+                <input
+                  type="text"
+                  value={joinCodeInput}
+                  onChange={(e) => setJoinCodeInput(e.target.value)}
+                  placeholder="Pegá el código (ej: K8M2P9)"
+                  className="flex-1 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2 text-xs font-mono uppercase placeholder:normal-case placeholder:font-sans text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                />
+                <button
+                  type="submit"
+                  className="px-3.5 py-2 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition shrink-0"
+                >
+                  Entrar
+                </button>
+              </form>
+            </div>
           </div>
         </div>
       ) : (
         /* ==================== APLICACIÓN PRINCIPAL ==================== */
         <div className="w-full max-w-md min-h-screen flex flex-col relative pb-24">
-          {/* Header limpio (sin pestañas duplicadas de cambio de modo) */}
-          <header className="sticky top-0 z-30 bg-[#121417]/95 backdrop-blur-md border-b border-[#2A2E37] px-4 py-3 space-y-2 safe-pt">
+          {/* Header limpio */}
+          <header className="sticky top-0 z-30 bg-[#121417]/95 backdrop-blur-md border-b border-[#2A2E37] px-4 py-3 safe-pt">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-9 h-9 rounded-2xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-lg shadow-sm shrink-0">
@@ -2264,6 +2325,14 @@ export default function App() {
                     <span className="px-1.5 py-0.5 rounded bg-[#1A1D23] border border-[#2A2E37] text-[9px] font-bold uppercase text-gray-400 shrink-0">
                       {state.mode === 'asado' ? 'Asado' : 'General'}
                     </span>
+                    {state.isClosed && (
+                      <span
+                        className="px-1.5 py-0.5 rounded bg-[#F97316]/15 text-[#F97316] text-[9px] font-bold flex items-center gap-0.5 shrink-0"
+                        title="Cuentas cerradas"
+                      >
+                        <Lock className="w-2.5 h-2.5" />
+                      </span>
+                    )}
                   </div>
 
                   {isEditingTitle ? (
@@ -2318,7 +2387,9 @@ export default function App() {
                         : 'bg-gray-500'
                     }`}
                   />
-                  <span>{roomId ? roomId : 'En vivo'}</span>
+                  <span className="max-w-[76px] truncate font-mono">
+                    {roomId ? roomId : 'En vivo'}
+                  </span>
                 </button>
 
                 <button
@@ -2339,49 +2410,26 @@ export default function App() {
                 <button
                   type="button"
                   onClick={openResetModal}
-                  className="w-9 h-9 rounded-xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center text-gray-300 active:scale-95 transition hover:border-[#F97316]/60"
-                  title="Nueva Juntada / Cambiar modo"
+                  className={`w-9 h-9 rounded-xl bg-[#1A1D23] border border-[#2A2E37] flex items-center justify-center transition ${
+                    isResetBlockedByClosedUnpaid
+                      ? 'opacity-40 cursor-not-allowed text-gray-500'
+                      : 'text-gray-300 active:scale-95 hover:border-[#F97316]/60'
+                  }`}
+                  title={
+                    isResetBlockedByClosedUnpaid
+                      ? `Bloqueado: faltan marcar ${unpaidTransfersCount} transferencias`
+                      : 'Nueva Juntada / Cambiar modo'
+                  }
                   aria-label="Nueva Juntada"
                 >
-                  <RotateCcw className="w-4 h-4 text-[#F97316]" />
+                  <RotateCcw
+                    className={`w-4 h-4 ${
+                      isResetBlockedByClosedUnpaid ? 'text-gray-500' : 'text-[#F97316]'
+                    }`}
+                  />
                 </button>
               </div>
             </div>
-
-            {/* Banner compacto solo cuando hay una sala compartida activa */}
-            {roomId && (
-              <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#F97316]">
-                    {state.mode === 'asado' ? (
-                      <>
-                        <Flame className="w-3.5 h-3.5 shrink-0" />
-                        <span>Sala de Asado</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                        <span>Sala General</span>
-                      </>
-                    )}
-                  </div>
-                  {state.isClosed && (
-                    <span className="px-2 py-0.5 rounded-md bg-[#F97316]/15 text-[#F97316] text-[10px] font-bold flex items-center gap-1">
-                      <Lock className="w-2.5 h-2.5" /> Cerrada
-                    </span>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleLeaveRoom}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#121417] border border-[#2A2E37] text-[11px] font-bold text-gray-300 hover:text-[#EF4444] hover:border-[#EF4444]/40 active:scale-95 transition shrink-0"
-                >
-                  <LogOut className="w-3 h-3" />
-                  <span>Salir de sala</span>
-                </button>
-              </div>
-            )}
           </header>
 
           {/* Contenido principal por pestaña */}
@@ -2462,6 +2510,7 @@ export default function App() {
                     { key: 'achuras', label: 'Achuras (chorizo / morcilla)' },
                     { key: 'pan', label: 'Pan' },
                     { key: 'ensalada', label: 'Ensalada' },
+                    { key: 'papasFritas', label: 'Papas fritas' },
                     { key: 'alcohol', label: 'Bebidas con alcohol' },
                     { key: 'gaseosas', label: 'Gaseosas / Agua' },
                     { key: 'hielo', label: 'Hielo' },
@@ -2493,7 +2542,7 @@ export default function App() {
                   })}
                 </div>
 
-                {/* Checklist de compras + Asignación de responsable (Kanban de compras) */}
+                {/* Checklist de compras + Asignación de responsable */}
                 <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -2568,7 +2617,6 @@ export default function App() {
                               </span>
                             </div>
 
-                            {/* Selector de responsable cuando hay participantes cargados */}
                             {state.participants.length > 0 && (
                               <div className="mt-2 pt-2 border-t border-[#2A2E37]/60 flex items-center justify-between gap-2">
                                 <span className="text-[11px] text-gray-400 flex items-center gap-1">
@@ -2689,7 +2737,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* 1. Gestión de participantes (con carga por lote separada por comas/líneas) */}
+                {/* 1. Gestión de participantes */}
                 <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-bold flex items-center gap-2">
@@ -2698,7 +2746,7 @@ export default function App() {
                     </h3>
                     {!state.isClosed && (
                       <span className="text-[10px] text-gray-400">
-                        Podés pegar varios con comas
+                        Máx. {MAX_PARTICIPANT_NAME_LEN} letras c/u
                       </span>
                     )}
                   </div>
@@ -2713,7 +2761,14 @@ export default function App() {
                         <input
                           type="text"
                           value={newName}
-                          onChange={(e) => setNewName(e.target.value)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!/[\n,;]/.test(val) && val.length > MAX_PARTICIPANT_NAME_LEN) {
+                              setNewName(val.slice(0, MAX_PARTICIPANT_NAME_LEN));
+                            } else {
+                              setNewName(val);
+                            }
+                          }}
                           placeholder="Ej: Valen o Valen, Juan, Lucas"
                           className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
                         />
@@ -2784,7 +2839,7 @@ export default function App() {
                           <div className="flex items-center justify-between gap-2">
                             <div className="min-w-0">
                               <p className="text-sm font-bold truncate">{p.name}</p>
-                              {editingParticipantId === p.id ? (
+                              {!state.isClosed && editingParticipantId === p.id ? (
                                 <div className="flex items-center gap-1.5 mt-1">
                                   <input
                                     type="text"
@@ -2801,7 +2856,7 @@ export default function App() {
                                     OK
                                   </button>
                                 </div>
-                              ) : (
+                              ) : !state.isClosed ? (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2813,7 +2868,11 @@ export default function App() {
                                   <span>{p.alias ? `Alias: ${p.alias}` : '+ Agregar alias'}</span>
                                   <Pencil className="w-2.5 h-2.5" />
                                 </button>
-                              )}
+                              ) : p.alias ? (
+                                <p className="text-[11px] text-gray-400 truncate">
+                                  Alias: {p.alias}
+                                </p>
+                              ) : null}
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -2851,7 +2910,7 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 2. Formulario rápido de ticket (oculto si las cuentas están cerradas) */}
+                {/* 2. Formulario rápido de ticket */}
                 {!state.isClosed && (
                   <form
                     ref={expenseFormRef}
@@ -2895,7 +2954,7 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Descripción + Monto con separador de miles y botón +000 */}
+                    {/* Descripción + Monto */}
                     <div className="space-y-2">
                       <input
                         type="text"
@@ -2903,7 +2962,7 @@ export default function App() {
                         onChange={(e) => setExpenseDesc(e.target.value)}
                         placeholder={
                           state.mode === 'asado'
-                            ? 'Ej: Carnicería, Alcohol, Hielo...'
+                            ? 'Ej: Carnicería, Alcohol, Papas fritas...'
                             : 'Ej: Cena, Nafta, Airbnb, Regalo...'
                         }
                         className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-3 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
@@ -2941,7 +3000,7 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* ¿Quién puso la plata? (1 pagador o varios) */}
+                    {/* ¿Quién puso la plata? */}
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <label className="text-xs text-gray-400 font-medium">
@@ -3137,7 +3196,6 @@ export default function App() {
 
                       {expenseType === 'custom' && (
                         <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2.5">
-                          {/* Switch entre partes iguales y Por persona ($) */}
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-semibold text-gray-300">
                               {customSplitMode === 'equal'
@@ -3168,45 +3226,26 @@ export default function App() {
                               No hay participantes cargados todavía.
                             </p>
                           ) : customSplitMode === 'equal' ? (
-                            <>
-                              <div className="flex flex-wrap gap-1.5">
-                                {state.participants.map((p) => {
-                                  const checked = customParticipantIds.includes(p.id);
-                                  return (
-                                    <button
-                                      key={p.id}
-                                      type="button"
-                                      onClick={() => toggleCustomParticipant(p.id)}
-                                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 transition active:scale-95 ${
-                                        checked
-                                          ? 'bg-[#10B981]/15 border-[#10B981] text-[#10B981]'
-                                          : 'bg-[#1A1D23] border-[#2A2E37] text-gray-500'
-                                      }`}
-                                    >
-                                      {checked && <Check className="w-3 h-3 stroke-[3]" />}
-                                      <span>{p.name}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                              <div className="flex justify-end">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCustomParticipantIds(
-                                      customParticipantIds.length === state.participants.length
-                                        ? []
-                                        : state.participants.map((p) => p.id)
-                                    )
-                                  }
-                                  className="text-[11px] font-bold text-[#F97316]"
-                                >
-                                  {customParticipantIds.length === state.participants.length
-                                    ? 'Desmarcar todos'
-                                    : 'Marcar todos'}
-                                </button>
-                              </div>
-                            </>
+                            <div className="flex flex-wrap gap-1.5">
+                              {state.participants.map((p) => {
+                                const checked = customParticipantIds.includes(p.id);
+                                return (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    onClick={() => toggleCustomParticipant(p.id)}
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 transition active:scale-95 ${
+                                      checked
+                                        ? 'bg-[#10B981]/15 border-[#10B981] text-[#10B981]'
+                                        : 'bg-[#1A1D23] border-[#2A2E37] text-gray-500'
+                                    }`}
+                                  >
+                                    {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                                    <span>{p.name}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
                           ) : (
                             <div className="space-y-2">
                               <div className="space-y-1.5">
@@ -3237,7 +3276,6 @@ export default function App() {
                                 ))}
                               </div>
 
-                              {/* Control de suma asignada vs total del ticket */}
                               <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2A2E37] text-[11px]">
                                 <span className="text-gray-400">
                                   Asignado:{' '}
@@ -3583,7 +3621,6 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* Barra visual de avance de pagos */}
                   {settlement.transfers.length > 0 && (
                     <div className="w-full h-2 rounded-full bg-[#1A1D23] border border-[#2A2E37] overflow-hidden">
                       <div
@@ -3830,7 +3867,7 @@ export default function App() {
                                   )}
                                 </div>
 
-                                {/* Bloque 2: Cómo se dividió lo que le toca pagar */}
+                                {/* Bloque 2: Parte que le corresponde */}
                                 <div className="space-y-1 pt-2 border-t border-[#2A2E37]/60">
                                   <div className="flex items-center justify-between">
                                     <p className="text-[10px] font-bold uppercase tracking-wider text-[#F97316]">
@@ -3867,12 +3904,12 @@ export default function App() {
                                 </div>
 
                                 {/* Resultado neto */}
-                                <div className="pt-2 border-t border-[#2A2E37] flex items-center justify-between text-[11px]">
+                                <div className="pt-2 border-t border-[#2A2E37] flex items-center justify-between gap-2 text-[11px]">
                                   <span className="text-gray-400">
                                     Balance ({formatARS(b.paid)} − {formatARS(b.owes)}):
                                   </span>
                                   <span
-                                    className={`font-extrabold ${
+                                    className={`font-extrabold text-right ${
                                       isPositive
                                         ? 'text-[#10B981]'
                                         : isNegative
@@ -3885,6 +3922,12 @@ export default function App() {
                                       : isNegative
                                         ? `Debe ${formatARS(Math.abs(b.displayNet))}`
                                         : 'Queda en $0'}
+                                    {state.roundTo100 && (
+                                      <span className="text-[10px] font-normal text-gray-400">
+                                        {' '}
+                                        (redondeado)
+                                      </span>
+                                    )}
                                   </span>
                                 </div>
                               </div>
@@ -3903,8 +3946,8 @@ export default function App() {
                     onClick={shareSummaryWhatsApp}
                     className="w-full py-4 px-4 rounded-2xl bg-[#F97316] text-[#121417] font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#F97316]/25 active:scale-[0.98] transition"
                   >
-                    <Share2 className="w-5 h-5" />
-                    <span>Mandar resumen al grupo (WhatsApp)</span>
+                    <Copy className="w-5 h-5" />
+                    <span>Copiar resumen para WhatsApp</span>
                   </button>
 
                   <button
@@ -4060,35 +4103,26 @@ export default function App() {
                   <span>Copiar link para invitar</span>
                 </button>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={handleForceRefreshRoom}
-                    className="py-2.5 px-3 rounded-xl bg-[#121417] border border-[#2A2E37] text-xs font-bold text-gray-200 flex items-center justify-center gap-1.5 active:scale-95 transition"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-[#F97316]" />
-                    <span>Sincronizar</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleLeaveRoom}
-                    className="py-2.5 px-3 rounded-xl bg-[#121417] border border-[#EF4444]/40 text-xs font-bold text-[#EF4444] flex items-center justify-center gap-1.5 active:scale-95 transition"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Salir de sala</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={handleLeaveRoom}
+                  className="w-full py-2.5 px-3 rounded-xl bg-[#121417] border border-[#EF4444]/40 text-xs font-bold text-[#EF4444] flex items-center justify-center gap-1.5 active:scale-95 transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Salir de sala</span>
+                </button>
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <p className="text-xs text-gray-300 leading-relaxed">
                     Creá una sala compartida en modo{' '}
                     <strong className="text-[#F97316]">
-                      {state.mode === 'asado' ? 'Asado' : 'General / Evento'}
+                      {state.mode === 'asado' ? 'Asado' : 'General'}
                     </strong>{' '}
                     y pasales el link por WhatsApp.
                   </p>
+
                   <button
                     type="button"
                     onClick={handleCreateRoom}
@@ -4117,8 +4151,8 @@ export default function App() {
                     type="text"
                     value={joinCodeInput}
                     onChange={(e) => setJoinCodeInput(e.target.value)}
-                    placeholder="Ej: RATON-482AB"
-                    className="flex-1 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm font-mono uppercase text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                    placeholder="Ej: K8M2P9"
+                    className="flex-1 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm font-mono uppercase placeholder:normal-case placeholder:font-sans text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
                   />
                   <button
                     type="submit"
@@ -4352,16 +4386,36 @@ export default function App() {
                 </h3>
                 <p className="text-xs text-gray-400">
                   {roomId
-                    ? 'Se borrarán los gastos actuales de esta sala para empezar de cero.'
+                    ? 'Se borrarán los gastos y participantes actuales de esta sala para empezar de cero.'
                     : 'Se borrarán los gastos actuales y volverás a la pantalla inicial para elegir modo. Tu historial se mantiene intacto.'}
                 </p>
               </div>
             </div>
 
+            {roomId && (
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-gray-400 block">
+                  Para evitar borrados accidentales, escribí{' '}
+                  <strong className="text-[#EF4444]">BORRAR</strong>:
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={resetConfirmInput}
+                  onChange={(e) => setResetConfirmInput(e.target.value)}
+                  placeholder="Escribí BORRAR"
+                  className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm font-mono uppercase placeholder:normal-case placeholder:font-sans text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#EF4444]"
+                />
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setShowResetModal(false)}
+                onClick={() => {
+                  setShowResetModal(false);
+                  setResetConfirmInput('');
+                }}
                 className="py-3 rounded-xl bg-[#121417] border border-[#2A2E37] text-sm font-bold text-gray-300 active:scale-95 transition"
               >
                 Cancelar
@@ -4369,7 +4423,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={confirmReset}
-                className="py-3 rounded-xl bg-[#EF4444] text-white text-sm font-extrabold active:scale-95 transition"
+                disabled={
+                  Boolean(roomId) && resetConfirmInput.trim().toUpperCase() !== 'BORRAR'
+                }
+                className="py-3 rounded-xl bg-[#EF4444] text-white text-sm font-extrabold active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Sí, reiniciar
               </button>
