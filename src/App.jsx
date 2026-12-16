@@ -94,23 +94,6 @@ const formatDateAR = (isoString) => {
   }
 };
 
-// Compatibilidad retroactiva: soporta gastos nuevos con `payers` y gastos viejos con `payerId`
-const getExpensePayers = (exp) => {
-  if (!exp) return [];
-  if (Array.isArray(exp.payers) && exp.payers.length > 0) {
-    return exp.payers
-      .filter((item) => item && item.participantId)
-      .map((item) => ({
-        participantId: item.participantId,
-        amount: Number(item.amount || 0),
-      }));
-  }
-  if (exp.payerId) {
-    return [{ participantId: exp.payerId, amount: Number(exp.amount || 0) }];
-  }
-  return [];
-};
-
 const getRoomFromURL = () => {
   try {
     const params = new URLSearchParams(window.location.search);
@@ -180,6 +163,22 @@ const mergeRemoteData = (prev, remoteData) => {
   };
 };
 
+// Normaliza los pagadores de un ticket (soporta formato nuevo `payers` y formato viejo `payerId`)
+const getNormalizedPayers = (exp) => {
+  if (Array.isArray(exp.payers) && exp.payers.length > 0) {
+    return exp.payers
+      .map((item) => ({
+        participantId: item.participantId,
+        amount: Number(item.amount || 0),
+      }))
+      .filter((item) => item.participantId && item.amount > 0);
+  }
+  if (exp.payerId) {
+    return [{ participantId: exp.payerId, amount: Number(exp.amount || 0) }];
+  }
+  return [];
+};
+
 export default function App() {
   const [state, setState] = useState(() => {
     try {
@@ -209,9 +208,7 @@ export default function App() {
           },
           checkedItems: parsed.calc?.checkedItems || {},
         },
-        participants: Array.isArray(parsed.participants)
-          ? parsed.participants
-          : DEFAULT_STATE.participants,
+        participants: Array.isArray(parsed.participants) ? parsed.participants : [],
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
       };
     } catch {
@@ -258,15 +255,12 @@ export default function App() {
   const [editingParticipantId, setEditingParticipantId] = useState(null);
   const [editAliasValue, setEditAliasValue] = useState('');
 
+  // Formulario de ticket: descripción, monto, quién puso la plata y quiénes pagan
   const [expenseDesc, setExpenseDesc] = useState('');
   const [expenseAmountDigits, setExpenseAmountDigits] = useState('');
-
-  // Pagadores (1 pagador o varios pagadores)
-  const [payerMode, setPayerMode] = useState('single'); // 'single' | 'multi'
+  const [payerMode, setPayerMode] = useState('single'); // 'single' | 'multiple'
   const [expensePayerId, setExpensePayerId] = useState('');
-  const [multiPayerSplit, setMultiPayerSplit] = useState('equal'); // 'equal' | 'exact'
-  const [multiPayerIds, setMultiPayerIds] = useState([]);
-  const [payerExactDigits, setPayerExactDigits] = useState({});
+  const [multiPayerDigits, setMultiPayerDigits] = useState({});
 
   const [expenseType, setExpenseType] = useState('general'); // 'general' | 'alcohol' | 'custom'
   const [customParticipantIds, setCustomParticipantIds] = useState([]);
@@ -450,7 +444,6 @@ export default function App() {
   useEffect(() => {
     const validIds = new Set(state.participants.map((p) => p.id));
     setCustomParticipantIds((prev) => prev.filter((id) => validIds.has(id)));
-    setMultiPayerIds((prev) => prev.filter((id) => validIds.has(id)));
   }, [state.participants]);
 
   const copyToClipboard = async (text, feedback = '¡Copiado al portapapeles!') => {
@@ -808,19 +801,19 @@ export default function App() {
     [expenseAmountDigits]
   );
 
+  const multiPayersSum = useMemo(() => {
+    return state.participants.reduce(
+      (sum, p) => sum + Number(multiPayerDigits[p.id] || 0),
+      0
+    );
+  }, [state.participants, multiPayerDigits]);
+
   const exactAmountsSum = useMemo(() => {
     return state.participants.reduce(
       (sum, p) => sum + Number(exactAmountsDigits[p.id] || 0),
       0
     );
   }, [state.participants, exactAmountsDigits]);
-
-  const payerExactSum = useMemo(() => {
-    return state.participants.reduce(
-      (sum, p) => sum + Number(payerExactDigits[p.id] || 0),
-      0
-    );
-  }, [state.participants, payerExactDigits]);
 
   const handleAmountChange = (e) => {
     const digits = e.target.value.replace(/\D/g, '').slice(0, 11);
@@ -837,6 +830,41 @@ export default function App() {
     setExpenseAmountDigits(next);
   };
 
+  const handleMultiPayerAmountChange = (participantId, rawValue) => {
+    const digits = rawValue.replace(/\D/g, '').slice(0, 11);
+    const cleaned = digits.replace(/^0+/, '');
+    setMultiPayerDigits((prev) => ({
+      ...prev,
+      [participantId]: cleaned,
+    }));
+  };
+
+  const handleSplitPayersEqually = () => {
+    const total = Number(expenseAmountDigits);
+    if (!total || total <= 0) {
+      showToast('Escribí primero el monto total del ticket', 'error');
+      return;
+    }
+    const activeIds = state.participants
+      .filter((p) => Number(multiPayerDigits[p.id] || 0) > 0)
+      .map((p) => p.id);
+
+    const targets =
+      activeIds.length >= 2
+        ? activeIds
+        : state.participants.map((p) => p.id);
+
+    if (targets.length === 0) return;
+
+    const base = Math.floor(total / targets.length);
+    const remainder = total - base * targets.length;
+    const next = {};
+    targets.forEach((id, idx) => {
+      next[id] = String(base + (idx === 0 ? remainder : 0));
+    });
+    setMultiPayerDigits(next);
+  };
+
   const handleExactAmountChange = (participantId, rawValue) => {
     const digits = rawValue.replace(/\D/g, '').slice(0, 11);
     const cleaned = digits.replace(/^0+/, '');
@@ -844,32 +872,6 @@ export default function App() {
       ...prev,
       [participantId]: cleaned,
     }));
-  };
-
-  const handlePayerExactChange = (participantId, rawValue) => {
-    const digits = rawValue.replace(/\D/g, '').slice(0, 11);
-    const cleaned = digits.replace(/^0+/, '');
-    setPayerExactDigits((prev) => ({
-      ...prev,
-      [participantId]: cleaned,
-    }));
-  };
-
-  const handleSelectPayerMode = (nextMode) => {
-    if (nextMode === 'multi' && payerMode !== 'multi') {
-      if (multiPayerIds.length === 0 && state.participants.length > 0) {
-        setMultiPayerIds(
-          expensePayerId ? [expensePayerId] : [state.participants[0].id]
-        );
-      }
-    }
-    setPayerMode(nextMode);
-  };
-
-  const toggleMultiPayer = (id) => {
-    setMultiPayerIds((prev) =>
-      prev.includes(id) ? prev.filter((pid) => pid !== id) : [...prev, id]
-    );
   };
 
   const handleSelectExpenseType = (nextType) => {
@@ -951,7 +953,7 @@ export default function App() {
 
   const removeParticipant = (id) => {
     const isPayer = state.expenses.some((exp) =>
-      getExpensePayers(exp).some((pItem) => pItem.participantId === id && pItem.amount > 0)
+      getNormalizedPayers(exp).some((py) => py.participantId === id)
     );
     const hasExactShare = state.expenses.some(
       (exp) =>
@@ -979,116 +981,91 @@ export default function App() {
     }));
   };
 
-  const resetExpenseForm = () => {
-    setEditingExpenseId(null);
-    setExpenseDesc('');
-    setExpenseAmountDigits('');
-    setPayerMode('single');
-    setMultiPayerSplit('equal');
-    setMultiPayerIds([]);
-    setPayerExactDigits({});
-    setExpenseType('general');
-    setCustomSplitMode('equal');
-    setCustomParticipantIds([]);
-    setExactAmountsDigits({});
-  };
-
   const handleSaveExpense = (e) => {
     e.preventDefault();
     const desc = expenseDesc.trim();
     let cleanAmount = Number(expenseAmountDigits);
 
-    if (state.participants.length === 0) {
-      showToast('Agregá participantes arriba antes de cargar gastos', 'error');
-      return;
-    }
     if (!desc) {
       showToast('Falta la descripción del gasto', 'error');
       return;
     }
-
-    // Validación de pagadores
-    if (payerMode === 'single') {
-      const payerExists = state.participants.some((p) => p.id === expensePayerId);
-      if (!expensePayerId || !payerExists) {
-        showToast('Seleccioná quién pagó este ticket', 'error');
-        return;
-      }
-    } else if (multiPayerSplit === 'equal') {
-      if (multiPayerIds.length === 0) {
-        showToast('Elegí al menos 1 pagador', 'error');
-        return;
-      }
-    } else if (multiPayerSplit === 'exact') {
-      if (payerExactSum <= 0) {
-        showToast('Ingresá cuánto pagó cada persona', 'error');
-        return;
-      }
-      if (!cleanAmount) {
-        cleanAmount = payerExactSum;
-      } else if (Math.round(cleanAmount) !== Math.round(payerExactSum)) {
-        showToast(
-          `Lo que pagaron (${formatARS(payerExactSum)}) debe coincidir con ${formatARS(cleanAmount)}`,
-          'error'
-        );
-        return;
-      }
+    if (state.participants.length === 0) {
+      showToast('Agregá al menos un participante arriba primero', 'error');
+      return;
     }
-
-    // Validación de división de consumo
     if (expenseType === 'alcohol' && !hasDrinkers) {
       showToast('Nadie está marcado como "Toma alcohol"', 'error');
       return;
     }
 
+    // 1. Determinar monto total si se autocalcula desde pagadores o consumidores exactos
+    if (!cleanAmount) {
+      if (payerMode === 'multiple' && multiPayersSum > 0) {
+        cleanAmount = multiPayersSum;
+      } else if (
+        expenseType === 'custom' &&
+        customSplitMode === 'exact' &&
+        exactAmountsSum > 0
+      ) {
+        cleanAmount = exactAmountsSum;
+      }
+    }
+
+    if (!cleanAmount || cleanAmount <= 0) {
+      showToast('Ingresá un monto válido mayor a 0', 'error');
+      return;
+    }
+
+    // 2. Validar quién puso la plata (1 pagador vs múltiples pagadores)
+    let payersList = [];
+    let primaryPayerId = expensePayerId;
+
+    if (payerMode === 'multiple') {
+      if (multiPayersSum <= 0) {
+        showToast('Ingresá cuánto puso cada pagador', 'error');
+        return;
+      }
+      if (Math.round(cleanAmount) !== Math.round(multiPayersSum)) {
+        showToast(
+          `Lo que pusieron (${formatARS(multiPayersSum)}) debe coincidir con ${formatARS(cleanAmount)}`,
+          'error'
+        );
+        return;
+      }
+      state.participants.forEach((p) => {
+        const val = Math.round(Number(multiPayerDigits[p.id] || 0));
+        if (val > 0) {
+          payersList.push({ participantId: p.id, amount: val });
+        }
+      });
+      primaryPayerId = payersList[0]?.participantId || '';
+    } else {
+      if (!expensePayerId) {
+        showToast('Elegí quién puso la plata', 'error');
+        return;
+      }
+      payersList = [
+        { participantId: expensePayerId, amount: Math.round(cleanAmount) },
+      ];
+    }
+
+    // 3. Validar quiénes pagan (consumen) este ticket
     if (expenseType === 'custom' && customSplitMode === 'exact') {
       if (exactAmountsSum <= 0) {
         showToast('Ingresá al menos un monto por persona', 'error');
         return;
       }
-      if (!cleanAmount) {
-        cleanAmount = exactAmountsSum;
-      } else if (Math.round(cleanAmount) !== Math.round(exactAmountsSum)) {
+      if (Math.round(cleanAmount) !== Math.round(exactAmountsSum)) {
         showToast(
           `La suma por persona (${formatARS(exactAmountsSum)}) debe coincidir con ${formatARS(cleanAmount)}`,
           'error'
         );
         return;
       }
-    } else {
-      if (!cleanAmount || cleanAmount <= 0) {
-        showToast('Ingresá un monto válido mayor a 0', 'error');
-        return;
-      }
-      if (expenseType === 'custom' && customParticipantIds.length === 0) {
-        showToast('Elegí al menos 1 participante para dividir este gasto', 'error');
-        return;
-      }
-    }
-
-    const finalTotal = Math.round(cleanAmount);
-
-    // Construcción de payers[]
-    let payersList = [];
-    let resolvedPayerSplitMode = 'single';
-
-    if (payerMode === 'single') {
-      payersList = [{ participantId: expensePayerId, amount: finalTotal }];
-    } else if (multiPayerSplit === 'equal') {
-      resolvedPayerSplitMode = 'equal';
-      const eachAmount = finalTotal / multiPayerIds.length;
-      payersList = multiPayerIds.map((pid) => ({
-        participantId: pid,
-        amount: eachAmount,
-      }));
-    } else {
-      resolvedPayerSplitMode = 'exact';
-      payersList = state.participants
-        .map((p) => ({
-          participantId: p.id,
-          amount: Math.round(Number(payerExactDigits[p.id] || 0)),
-        }))
-        .filter((item) => item.amount > 0);
+    } else if (expenseType === 'custom' && customParticipantIds.length === 0) {
+      showToast('Elegí al menos 1 participante para este ticket', 'error');
+      return;
     }
 
     let customPayload = {};
@@ -1118,9 +1095,8 @@ export default function App() {
 
     const payload = {
       description: desc,
-      amount: finalTotal,
-      payerId: payersList[0]?.participantId || '',
-      payerSplitMode: resolvedPayerSplitMode,
+      amount: Math.round(cleanAmount),
+      payerId: primaryPayerId,
       payers: payersList,
       type: expenseType,
       ...customPayload,
@@ -1133,6 +1109,7 @@ export default function App() {
           exp.id === editingExpenseId ? { ...exp, ...payload } : exp
         ),
       }));
+      setEditingExpenseId(null);
       showToast('Gasto actualizado');
     } else {
       const newExp = {
@@ -1146,7 +1123,14 @@ export default function App() {
       showToast('Ticket guardado');
     }
 
-    resetExpenseForm();
+    setExpenseDesc('');
+    setExpenseAmountDigits('');
+    setPayerMode('single');
+    setMultiPayerDigits({});
+    setExpenseType('general');
+    setCustomSplitMode('equal');
+    setCustomParticipantIds([]);
+    setExactAmountsDigits({});
   };
 
   const startEditExpense = (exp) => {
@@ -1154,38 +1138,19 @@ export default function App() {
     setExpenseDesc(exp.description);
     setExpenseAmountDigits(String(Math.round(exp.amount)));
 
-    const validIds = state.participants.map((p) => p.id);
-    const expPayers = getExpensePayers(exp).filter((item) =>
-      validIds.includes(item.participantId)
-    );
-
-    if (expPayers.length <= 1) {
-      setPayerMode('single');
-      setExpensePayerId(expPayers[0]?.participantId || validIds[0] || '');
-      setMultiPayerSplit('equal');
-      setMultiPayerIds([]);
-      setPayerExactDigits({});
+    const normalizedPayers = getNormalizedPayers(exp);
+    if (normalizedPayers.length > 1) {
+      setPayerMode('multiple');
+      const nextMulti = {};
+      normalizedPayers.forEach((py) => {
+        nextMulti[py.participantId] = String(Math.round(py.amount));
+      });
+      setMultiPayerDigits(nextMulti);
+      setExpensePayerId(normalizedPayers[0].participantId);
     } else {
-      setPayerMode('multi');
-      const allEqual =
-        exp.payerSplitMode === 'equal' ||
-        expPayers.every((item) => Math.abs(item.amount - expPayers[0].amount) < 0.01);
-
-      if (allEqual && exp.payerSplitMode !== 'exact') {
-        setMultiPayerSplit('equal');
-        setMultiPayerIds(expPayers.map((item) => item.participantId));
-        setPayerExactDigits({});
-      } else {
-        setMultiPayerSplit('exact');
-        setMultiPayerIds(expPayers.map((item) => item.participantId));
-        const nextPayerExact = {};
-        expPayers.forEach((item) => {
-          if (item.amount > 0) {
-            nextPayerExact[item.participantId] = String(Math.round(item.amount));
-          }
-        });
-        setPayerExactDigits(nextPayerExact);
-      }
+      setPayerMode('single');
+      setMultiPayerDigits({});
+      setExpensePayerId(normalizedPayers[0]?.participantId || exp.payerId || '');
     }
 
     if (exp.type === 'alcohol' && (!hasDrinkers || state.mode === 'general')) {
@@ -1196,6 +1161,7 @@ export default function App() {
     } else {
       setExpenseType(exp.type);
       if (exp.type === 'custom') {
+        const validIds = state.participants.map((p) => p.id);
         if (exp.splitMode === 'exact' && exp.exactAmounts) {
           setCustomSplitMode('exact');
           const nextExact = {};
@@ -1222,8 +1188,20 @@ export default function App() {
     expenseFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const cancelEditExpense = () => {
+    setEditingExpenseId(null);
+    setExpenseDesc('');
+    setExpenseAmountDigits('');
+    setPayerMode('single');
+    setMultiPayerDigits({});
+    setExpenseType('general');
+    setCustomSplitMode('equal');
+    setCustomParticipantIds([]);
+    setExactAmountsDigits({});
+  };
+
   const removeExpense = (id) => {
-    if (editingExpenseId === id) resetExpenseForm();
+    if (editingExpenseId === id) cancelEditExpense();
     setState((prev) => ({
       ...prev,
       expenses: prev.expenses.filter((exp) => exp.id !== id),
@@ -1271,10 +1249,11 @@ export default function App() {
     });
 
     expenses.forEach((exp) => {
-      const expPayers = getExpensePayers(exp);
-      expPayers.forEach((pItem) => {
-        if (paidMap[pItem.participantId] !== undefined) {
-          paidMap[pItem.participantId] += Number(pItem.amount || 0);
+      // Sumar lo que puso cada pagador (soporta 1 o varios pagadores)
+      const payers = getNormalizedPayers(exp);
+      payers.forEach((py) => {
+        if (paidMap[py.participantId] !== undefined) {
+          paidMap[py.participantId] += py.amount;
         }
       });
 
@@ -1393,23 +1372,6 @@ export default function App() {
     };
   }, [state.participants, state.expenses, state.roundTo100]);
 
-  const formatPayersSummary = (exp) => {
-    const expPayers = getExpensePayers(exp);
-    if (expPayers.length === 0) return 'Desconocido';
-    if (expPayers.length === 1) {
-      const person = state.participants.find(
-        (p) => p.id === expPayers[0].participantId
-      );
-      return person?.name || 'Desconocido';
-    }
-    return expPayers
-      .map((item) => {
-        const person = state.participants.find((p) => p.id === item.participantId);
-        return `${person?.name || 'Desconocido'} (${formatARS(item.amount)})`;
-      })
-      .join(', ');
-  };
-
   const shareSummaryWhatsApp = () => {
     if (state.participants.length === 0) {
       showToast('No hay participantes cargados', 'error');
@@ -1497,13 +1459,29 @@ export default function App() {
       totalSpent: settlement.totalSpent,
       roundTo100: state.roundTo100,
       participantsCount: state.participants.length,
-      expenses: state.expenses.map((exp) => ({
-        id: exp.id,
-        description: exp.description,
-        amount: exp.amount,
-        type: exp.type,
-        payerName: formatPayersSummary(exp),
-      })),
+      expenses: state.expenses.map((exp) => {
+        const payers = getNormalizedPayers(exp);
+        const payerLabel =
+          payers.length > 1
+            ? payers
+                .map((py) => {
+                  const person = state.participants.find(
+                    (p) => p.id === py.participantId
+                  );
+                  return `${person?.name || '?'} ${formatARS(py.amount)}`;
+                })
+                .join(' + ')
+            : state.participants.find((p) => p.id === payers[0]?.participantId)
+                ?.name || 'Desconocido';
+
+        return {
+          id: exp.id,
+          description: exp.description,
+          amount: exp.amount,
+          type: exp.type,
+          payerName: payerLabel,
+        };
+      }),
       transfers: settlement.transfers.map((t) => ({
         fromName: t.fromName,
         toName: t.toName,
@@ -1550,7 +1528,15 @@ export default function App() {
       localStorage.removeItem(STORAGE_KEY);
     }
     setShowResetModal(false);
-    resetExpenseForm();
+    setEditingExpenseId(null);
+    setExpenseDesc('');
+    setExpenseAmountDigits('');
+    setPayerMode('single');
+    setMultiPayerDigits({});
+    setExpenseType('general');
+    setCustomSplitMode('equal');
+    setCustomParticipantIds([]);
+    setExactAmountsDigits({});
     showToast(`Nueva juntada (${nextMode === 'asado' ? 'Asado' : 'General'}) iniciada`);
   };
 
@@ -1668,7 +1654,9 @@ export default function App() {
             </div>
           </div>
 
-          {/* Segunda fila del header */}
+          {/* Segunda fila del header:
+              - Fuera de sala: selector Asado vs General/Evento
+              - Dentro de sala: modo fijo + botón Salir de sala */}
           {!roomId ? (
             <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
               <button
@@ -2007,14 +1995,9 @@ export default function App() {
                 </form>
 
                 {state.participants.length === 0 ? (
-                  <div className="p-3.5 rounded-xl bg-[#121417] border border-dashed border-[#2A2E37] text-center space-y-1">
-                    <p className="text-xs font-semibold text-gray-300">
-                      Todavía no hay participantes
-                    </p>
-                    <p className="text-[11px] text-gray-400">
-                      Agregá los nombres de tus amigos arriba antes de cargar gastos.
-                    </p>
-                  </div>
+                  <p className="text-xs text-gray-400 text-center py-2">
+                    Agregá arriba a las personas de la juntada para empezar.
+                  </p>
                 ) : (
                   <div className="space-y-2 pt-1">
                     {state.participants.map((p) => (
@@ -2103,7 +2086,7 @@ export default function App() {
                   {editingExpenseId && (
                     <button
                       type="button"
-                      onClick={resetExpenseForm}
+                      onClick={cancelEditExpense}
                       className="text-xs text-gray-400 flex items-center gap-1"
                     >
                       <X className="w-3.5 h-3.5" /> Cancelar
@@ -2136,8 +2119,8 @@ export default function App() {
                         value={formattedAmountDisplay}
                         onChange={handleAmountChange}
                         placeholder={
-                          payerMode === 'multi' && multiPayerSplit === 'exact'
-                            ? formatDigitsES(String(payerExactSum || '')) || '0'
+                          payerMode === 'multiple' && multiPayersSum > 0
+                            ? formatDigitsES(String(multiPayersSum))
                             : expenseType === 'custom' && customSplitMode === 'exact'
                               ? formatDigitsES(String(exactAmountsSum || '')) || '0'
                               : '0'
@@ -2156,47 +2139,38 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Selector de Pagador(es): 1 pagador o Varios pagadores */}
+                {/* ¿Quién puso la plata? (1 pagador o varios) */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <label className="text-xs text-gray-400 font-medium">
-                      ¿Quién pagó?
+                      ¿Quién puso la plata?
                     </label>
                     {state.participants.length > 1 && (
-                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#121417] border border-[#2A2E37]">
-                        <button
-                          type="button"
-                          onClick={() => handleSelectPayerMode('single')}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
-                            payerMode === 'single'
-                              ? 'bg-[#F97316] text-[#121417]'
-                              : 'text-gray-400'
-                          }`}
-                        >
-                          1 pagador
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectPayerMode('multi')}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
-                            payerMode === 'multi'
-                              ? 'bg-[#F97316] text-[#121417]'
-                              : 'text-gray-400'
-                          }`}
-                        >
-                          Varios
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPayerMode((prev) =>
+                            prev === 'single' ? 'multiple' : 'single'
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition active:scale-95 ${
+                          payerMode === 'multiple'
+                            ? 'bg-[#F97316] border-[#F97316] text-[#121417]'
+                            : 'bg-[#121417] border-[#2A2E37] text-[#F97316]'
+                        }`}
+                      >
+                        <DollarSign className="w-3 h-3" />
+                        <span>
+                          {payerMode === 'multiple' ? 'Pagó 1 solo' : 'Pusieron varios'}
+                        </span>
+                      </button>
                     )}
                   </div>
 
                   {state.participants.length === 0 ? (
-                    <div className="p-3 rounded-xl bg-[#121417] border border-[#EF4444]/30 text-xs text-gray-300 flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 text-[#F97316] shrink-0" />
-                      <span>
-                        Agregá participantes arriba primero para elegir quién pagó.
-                      </span>
-                    </div>
+                    <p className="text-xs text-[#EF4444]">
+                      Agregá al menos un participante arriba para cargar gastos.
+                    </p>
                   ) : payerMode === 'single' ? (
                     <div className="flex flex-wrap gap-1.5">
                       {state.participants.map((p) => {
@@ -2218,135 +2192,88 @@ export default function App() {
                       })}
                     </div>
                   ) : (
-                    <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2.5">
+                    <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold text-gray-300">
-                          {multiPayerSplit === 'equal'
-                            ? `Partes iguales (${multiPayerIds.length}/${state.participants.length})`
-                            : 'Monto que puso cada uno'}
+                          ¿Cuánto puso cada uno?
                         </span>
-
                         <button
                           type="button"
-                          onClick={() =>
-                            setMultiPayerSplit((prev) =>
-                              prev === 'equal' ? 'exact' : 'equal'
-                            )
-                          }
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition active:scale-95 ${
-                            multiPayerSplit === 'exact'
-                              ? 'bg-[#F97316] border-[#F97316] text-[#121417]'
-                              : 'bg-[#1A1D23] border-[#2A2E37] text-[#F97316]'
-                          }`}
+                          onClick={handleSplitPayersEqually}
+                          className="text-[11px] font-bold text-[#F97316] hover:underline"
                         >
-                          <DollarSign className="w-3 h-3" />
-                          <span>Monto exacto ($)</span>
+                          Partes iguales
                         </button>
                       </div>
 
-                      {multiPayerSplit === 'equal' ? (
-                        <>
-                          <div className="flex flex-wrap gap-1.5">
-                            {state.participants.map((p) => {
-                              const checked = multiPayerIds.includes(p.id);
-                              return (
-                                <button
-                                  key={p.id}
-                                  type="button"
-                                  onClick={() => toggleMultiPayer(p.id)}
-                                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 transition active:scale-95 ${
-                                    checked
-                                      ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
-                                      : 'bg-[#1A1D23] border-[#2A2E37] text-gray-500'
-                                  }`}
-                                >
-                                  {checked && <Check className="w-3 h-3 stroke-[3]" />}
-                                  <span>{p.name}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {multiPayerIds.length > 0 && Number(expenseAmountDigits) > 0 && (
-                            <p className="text-[11px] text-gray-400">
-                              Cada uno puso{' '}
-                              <strong className="text-[#F3F4F6]">
-                                {formatARS(Number(expenseAmountDigits) / multiPayerIds.length)}
-                              </strong>
-                            </p>
-                          )}
-                        </>
-                      ) : (
-                        <div className="space-y-2">
-                          <div className="space-y-1.5">
-                            {state.participants.map((p) => (
-                              <div
-                                key={p.id}
-                                className="flex items-center justify-between gap-2 bg-[#1A1D23] border border-[#2A2E37] rounded-xl px-2.5 py-1.5"
-                              >
-                                <span className="text-xs font-bold text-[#F3F4F6] truncate">
-                                  {p.name}
-                                </span>
-                                <div className="relative w-32 shrink-0">
-                                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400">
-                                    $
-                                  </span>
-                                  <input
-                                    type="text"
-                                    inputMode="numeric"
-                                    value={formatDigitsES(payerExactDigits[p.id] || '')}
-                                    onChange={(e) =>
-                                      handlePayerExactChange(p.id, e.target.value)
-                                    }
-                                    placeholder="0"
-                                    className="w-full bg-[#121417] border border-[#2A2E37] rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-bold text-right text-[#F3F4F6] placeholder-gray-600 focus:outline-none focus:border-[#F97316] tabular-nums"
-                                  />
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2A2E37] text-[11px]">
-                            <span className="text-gray-400">
-                              Pagado:{' '}
-                              <strong className="text-[#F3F4F6]">
-                                {formatARS(payerExactSum)}
-                              </strong>
+                      <div className="space-y-1.5">
+                        {state.participants.map((p) => (
+                          <div
+                            key={p.id}
+                            className="flex items-center justify-between gap-2 bg-[#1A1D23] border border-[#2A2E37] rounded-xl px-2.5 py-1.5"
+                          >
+                            <span className="text-xs font-bold text-[#F3F4F6] truncate">
+                              {p.name}
                             </span>
-
-                            {expenseAmountDigits ? (
-                              Number(expenseAmountDigits) === payerExactSum ? (
-                                <span className="text-[#10B981] font-bold">
-                                  ✓ Coincide con el total
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpenseAmountDigits(
-                                      payerExactSum > 0 ? String(payerExactSum) : ''
-                                    )
-                                  }
-                                  className="text-[#F97316] font-bold underline"
-                                >
-                                  Usar {formatARS(payerExactSum)} como total
-                                </button>
-                              )
-                            ) : (
-                              <span className="text-gray-500">
-                                Se usará como total del ticket
+                            <div className="relative w-32 shrink-0">
+                              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400">
+                                $
                               </span>
-                            )}
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={formatDigitsES(multiPayerDigits[p.id] || '')}
+                                onChange={(e) =>
+                                  handleMultiPayerAmountChange(p.id, e.target.value)
+                                }
+                                placeholder="0"
+                                className="w-full bg-[#121417] border border-[#2A2E37] rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-bold text-right text-[#F3F4F6] placeholder-gray-600 focus:outline-none focus:border-[#F97316] tabular-nums"
+                              />
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2A2E37] text-[11px]">
+                        <span className="text-gray-400">
+                          Suma pagada:{' '}
+                          <strong className="text-[#F3F4F6]">
+                            {formatARS(multiPayersSum)}
+                          </strong>
+                        </span>
+
+                        {expenseAmountDigits ? (
+                          Number(expenseAmountDigits) === multiPayersSum ? (
+                            <span className="text-[#10B981] font-bold">
+                              ✓ Coincide con el total
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpenseAmountDigits(
+                                  multiPayersSum > 0 ? String(multiPayersSum) : ''
+                                )
+                              }
+                              className="text-[#F97316] font-bold underline"
+                            >
+                              Usar {formatARS(multiPayersSum)} como total
+                            </button>
+                          )
+                        ) : (
+                          <span className="text-gray-500">
+                            Se usará como total del ticket
+                          </span>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
 
-                {/* Tipo de división */}
+                {/* Quiénes pagan (consumen) este ticket */}
                 <div className="space-y-2">
                   <label className="text-xs text-gray-400 font-medium">
-                    ¿Cómo se divide este ticket?
+                    ¿Quiénes pagan este ticket?
                   </label>
                   <div
                     className={`grid gap-1.5 ${
@@ -2397,7 +2324,7 @@ export default function App() {
                     </button>
                   </div>
 
-                  {state.mode === 'asado' && !hasDrinkers && state.participants.length > 0 && (
+                  {state.mode === 'asado' && !hasDrinkers && (
                     <p className="text-[11px] text-gray-500 flex items-center gap-1.5">
                       <AlertTriangle className="w-3 h-3 text-[#F97316] shrink-0" />
                       <span>
@@ -2568,9 +2495,21 @@ export default function App() {
                 ) : (
                   <div className="space-y-2">
                     {state.expenses.map((exp) => {
-                      const expPayers = getExpensePayers(exp);
-                      const isMultiPayer = expPayers.length > 1;
-                      const payersText = formatPayersSummary(exp);
+                      const payers = getNormalizedPayers(exp);
+                      const payerText =
+                        payers.length > 1
+                          ? payers
+                              .map((py) => {
+                                const person = state.participants.find(
+                                  (p) => p.id === py.participantId
+                                );
+                                return `${person?.name || '?'} (${formatARS(py.amount)})`;
+                              })
+                              .join(' + ')
+                          : state.participants.find(
+                              (p) => p.id === payers[0]?.participantId
+                            )?.name || 'Desconocido';
+
                       const isExact = exp.type === 'custom' && exp.splitMode === 'exact';
                       const customNames =
                         exp.type === 'custom'
@@ -2609,15 +2548,15 @@ export default function App() {
                                       : 'Todos'}
                               </span>
                             </div>
-                            <p className="text-xs text-gray-400 break-words">
-                              {isMultiPayer ? 'Pagaron: ' : 'Pagó '}
+                            <p className="text-xs text-gray-400">
+                              {payers.length > 1 ? 'Pusieron ' : 'Pagó '}
                               <span className="text-[#F3F4F6] font-semibold">
-                                {payersText}
+                                {payerText}
                               </span>
                               {exp.type === 'custom' && customNames.length > 0 && (
                                 <span className="text-gray-500">
                                   {' '}
-                                  • ({customNames.join(', ')})
+                                  • Para: {customNames.join(', ')}
                                 </span>
                               )}
                             </p>
@@ -3296,7 +3235,7 @@ export default function App() {
                   ¿Arrancar nueva juntada?
                 </h3>
                 <p className="text-xs text-gray-400">
-                  Se borrarán los participantes y gastos actuales para empezar de cero. Tu historial guardado se mantiene intacto.
+                  Se borrarán los gastos actuales para empezar de cero. Tu historial guardado se mantiene intacto.
                 </p>
               </div>
             </div>
