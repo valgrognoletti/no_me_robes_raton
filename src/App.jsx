@@ -28,13 +28,19 @@ import {
   Radio,
   LogOut,
   RefreshCw,
+  Lock,
+  Unlock,
+  CheckCircle2,
+  Circle,
+  ClipboardList,
+  Undo2,
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://ogjtigftztbsrcoshxsa.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_bk4UFGZ-V0BfiaWGYUNcbg_pd8SXfoY';
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-const STORAGE_KEY = 'no_me_robes_raton_v1';
+const STORAGE_KEY = 'no_me_robes_raton_v2';
 const HISTORY_STORAGE_KEY = 'no_me_robes_raton_history_v1';
 
 const DEFAULT_TITLES = {
@@ -48,6 +54,9 @@ const DEFAULT_STATE = {
   isCustomTitle: false,
   activeTab: 'calc', // 'calc' | 'expenses' | 'summary'
   roundTo100: false,
+  isClosed: false,
+  paidTransfers: {}, // { [transferKey]: true }
+  activityLog: [], // [{ id, text, time }]
   calc: {
     adultsNormal: 4,
     adultsBig: 2,
@@ -78,6 +87,17 @@ const formatDigitsES = (digits) => {
 const roundQty = (num, decimals = 1) => {
   const factor = Math.pow(10, decimals);
   return Math.round(num * factor) / factor;
+};
+
+const formatTimeAR = (isoString = new Date().toISOString()) => {
+  try {
+    return new Date(isoString).toLocaleTimeString('es-AR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
 };
 
 const formatDateAR = (isoString) => {
@@ -129,6 +149,11 @@ const extractSyncableData = (fullState) => ({
   eventTitle: fullState.eventTitle,
   isCustomTitle: Boolean(fullState.isCustomTitle),
   roundTo100: Boolean(fullState.roundTo100),
+  isClosed: Boolean(fullState.isClosed),
+  paidTransfers: fullState.paidTransfers || {},
+  activityLog: Array.isArray(fullState.activityLog)
+    ? fullState.activityLog.slice(0, 60)
+    : [],
   calc: fullState.calc,
   participants: fullState.participants,
   expenses: fullState.expenses,
@@ -147,6 +172,12 @@ const mergeRemoteData = (prev, remoteData) => {
     eventTitle: remoteData.eventTitle || DEFAULT_TITLES[mode],
     isCustomTitle: Boolean(remoteData.isCustomTitle),
     roundTo100: Boolean(remoteData.roundTo100),
+    isClosed: Boolean(remoteData.isClosed),
+    paidTransfers:
+      remoteData.paidTransfers && typeof remoteData.paidTransfers === 'object'
+        ? remoteData.paidTransfers
+        : {},
+    activityLog: Array.isArray(remoteData.activityLog) ? remoteData.activityLog : [],
     calc: {
       ...DEFAULT_STATE.calc,
       ...(remoteData.calc || {}),
@@ -179,6 +210,12 @@ const getNormalizedPayers = (exp) => {
   return [];
 };
 
+const createLogEntry = (text) => ({
+  id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  text,
+  time: formatTimeAR(),
+});
+
 export default function App() {
   const [state, setState] = useState(() => {
     try {
@@ -199,6 +236,12 @@ export default function App() {
         eventTitle: parsed.eventTitle || DEFAULT_TITLES[mode],
         isCustomTitle: Boolean(parsed.isCustomTitle),
         roundTo100: Boolean(parsed.roundTo100),
+        isClosed: Boolean(parsed.isClosed),
+        paidTransfers:
+          parsed.paidTransfers && typeof parsed.paidTransfers === 'object'
+            ? parsed.paidTransfers
+            : {},
+        activityLog: Array.isArray(parsed.activityLog) ? parsed.activityLog : [],
         calc: {
           ...DEFAULT_STATE.calc,
           ...(parsed.calc || {}),
@@ -237,6 +280,10 @@ export default function App() {
   const syncTimeoutRef = useRef(null);
 
   const [toast, setToast] = useState(null);
+  const toastTimeoutRef = useRef(null);
+  const [deletedBackup, setDeletedBackup] = useState(null);
+  const [showLogPanel, setShowLogPanel] = useState(false);
+
   const [showResetModal, setShowResetModal] = useState(false);
   const [resetModeChoice, setResetModeChoice] = useState(state.mode);
   const [showSaveHistoryModal, setShowSaveHistoryModal] = useState(false);
@@ -275,11 +322,14 @@ export default function App() {
     [state.participants]
   );
 
-  const showToast = (message, tone = 'success') => {
-    setToast({ message, tone });
-    setTimeout(() => {
+  const showToast = (message, tone = 'success', duration = 2400, withUndo = false) => {
+    if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+    if (!withUndo) setDeletedBackup(null);
+    setToast({ message, tone, withUndo });
+    toastTimeoutRef.current = setTimeout(() => {
       setToast((prev) => (prev?.message === message ? null : prev));
-    }, 2400);
+      if (withUndo) setDeletedBackup(null);
+    }, duration);
   };
 
   // ==================== CONEXIÓN Y REALTIME SUPABASE ====================
@@ -411,6 +461,9 @@ export default function App() {
     state.eventTitle,
     state.isCustomTitle,
     state.roundTo100,
+    state.isClosed,
+    state.paidTransfers,
+    state.activityLog,
     state.calc,
     state.participants,
     state.expenses,
@@ -446,6 +499,14 @@ export default function App() {
     setCustomParticipantIds((prev) => prev.filter((id) => validIds.has(id)));
   }, [state.participants]);
 
+  // Si se bloquea la sala, cancelar cualquier edición activa
+  useEffect(() => {
+    if (state.isClosed && editingExpenseId) {
+      cancelEditExpense();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.isClosed]);
+
   const copyToClipboard = async (text, feedback = '¡Copiado al portapapeles!') => {
     try {
       await navigator.clipboard.writeText(text);
@@ -478,13 +539,24 @@ export default function App() {
     const newCode = generateRoomCode();
     setRoomStatus('connecting');
     try {
+      const initialLog = [
+        createLogEntry(`Se creó la sala compartida ${newCode}`),
+        ...(state.activityLog || []),
+      ].slice(0, 60);
+
+      const nextPayload = extractSyncableData({
+        ...state,
+        activityLog: initialLog,
+      });
+
       const { error } = await supabase.from('juntadas').upsert({
         id: newCode,
-        data: extractSyncableData(state),
+        data: nextPayload,
         updated_at: new Date().toISOString(),
       });
       if (error) throw error;
 
+      setState((prev) => ({ ...prev, activityLog: initialLog }));
       setRoomInURL(newCode);
       setRoomId(newCode);
       setShowRoomModal(false);
@@ -895,6 +967,10 @@ export default function App() {
 
   const handleAddParticipant = (e) => {
     e.preventDefault();
+    if (state.isClosed) {
+      showToast('Las cuentas están cerradas. Reabrilas para editar.', 'error');
+      return;
+    }
     const trimmed = newName.trim();
     if (!trimmed) {
       showToast('Escribí un nombre', 'error');
@@ -918,6 +994,10 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       participants: [...prev.participants, newPerson],
+      activityLog: [
+        createLogEntry(`Se sumó ${trimmed} al grupo`),
+        ...(prev.activityLog || []),
+      ].slice(0, 60),
     }));
 
     if (expenseType === 'custom' && customSplitMode === 'equal') {
@@ -931,12 +1011,28 @@ export default function App() {
   };
 
   const toggleParticipantAlcohol = (id) => {
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) =>
-        p.id === id ? { ...p, drinksAlcohol: !p.drinksAlcohol } : p
-      ),
-    }));
+    if (state.isClosed) {
+      showToast('Las cuentas están cerradas. Reabrilas para editar.', 'error');
+      return;
+    }
+    setState((prev) => {
+      const target = prev.participants.find((p) => p.id === id);
+      const nextDrinks = !target?.drinksAlcohol;
+      return {
+        ...prev,
+        participants: prev.participants.map((p) =>
+          p.id === id ? { ...p, drinksAlcohol: nextDrinks } : p
+        ),
+        activityLog: target
+          ? [
+              createLogEntry(
+                `${target.name} marcado como "${nextDrinks ? 'Toma alcohol' : 'No toma alcohol'}"`
+              ),
+              ...(prev.activityLog || []),
+            ].slice(0, 60)
+          : prev.activityLog,
+      };
+    });
   };
 
   const saveParticipantAlias = (id) => {
@@ -952,6 +1048,10 @@ export default function App() {
   };
 
   const removeParticipant = (id) => {
+    if (state.isClosed) {
+      showToast('Las cuentas están cerradas. Reabrilas para editar.', 'error');
+      return;
+    }
     const isPayer = state.expenses.some((exp) =>
       getNormalizedPayers(exp).some((py) => py.participantId === id)
     );
@@ -967,6 +1067,8 @@ export default function App() {
       return;
     }
 
+    const removedPerson = state.participants.find((p) => p.id === id);
+
     setState((prev) => ({
       ...prev,
       participants: prev.participants.filter((p) => p.id !== id),
@@ -978,11 +1080,21 @@ export default function App() {
             }
           : exp
       ),
+      activityLog: removedPerson
+        ? [
+            createLogEntry(`Se eliminó a ${removedPerson.name} del grupo`),
+            ...(prev.activityLog || []),
+          ].slice(0, 60)
+        : prev.activityLog,
     }));
   };
 
   const handleSaveExpense = (e) => {
     e.preventDefault();
+    if (state.isClosed) {
+      showToast('Las cuentas están cerradas. Reabrilas para editar.', 'error');
+      return;
+    }
     const desc = expenseDesc.trim();
     let cleanAmount = Number(expenseAmountDigits);
 
@@ -1102,12 +1214,23 @@ export default function App() {
       ...customPayload,
     };
 
+    const payerLabelForLog =
+      payersList.length > 1
+        ? 'varios'
+        : state.participants.find((p) => p.id === primaryPayerId)?.name || 'alguien';
+
     if (editingExpenseId) {
       setState((prev) => ({
         ...prev,
         expenses: prev.expenses.map((exp) =>
           exp.id === editingExpenseId ? { ...exp, ...payload } : exp
         ),
+        activityLog: [
+          createLogEntry(
+            `Editó "${desc}" (${formatARS(cleanAmount)} • ${payerLabelForLog})`
+          ),
+          ...(prev.activityLog || []),
+        ].slice(0, 60),
       }));
       setEditingExpenseId(null);
       showToast('Gasto actualizado');
@@ -1119,6 +1242,12 @@ export default function App() {
       setState((prev) => ({
         ...prev,
         expenses: [newExp, ...prev.expenses],
+        activityLog: [
+          createLogEntry(
+            `${payerLabelForLog} cargó "${desc}" (${formatARS(cleanAmount)})`
+          ),
+          ...(prev.activityLog || []),
+        ].slice(0, 60),
       }));
       showToast('Ticket guardado');
     }
@@ -1134,6 +1263,10 @@ export default function App() {
   };
 
   const startEditExpense = (exp) => {
+    if (state.isClosed) {
+      showToast('Las cuentas están cerradas. Reabrilas para editar.', 'error');
+      return;
+    }
     setEditingExpenseId(exp.id);
     setExpenseDesc(exp.description);
     setExpenseAmountDigits(String(Math.round(exp.amount)));
@@ -1201,12 +1334,51 @@ export default function App() {
   };
 
   const removeExpense = (id) => {
+    if (state.isClosed) {
+      showToast('Las cuentas están cerradas. Reabrilas para editar.', 'error');
+      return;
+    }
+    const index = state.expenses.findIndex((exp) => exp.id === id);
+    if (index === -1) return;
+    const removedExp = state.expenses[index];
+
     if (editingExpenseId === id) cancelEditExpense();
+
+    setDeletedBackup({ expense: removedExp, index });
     setState((prev) => ({
       ...prev,
       expenses: prev.expenses.filter((exp) => exp.id !== id),
+      activityLog: [
+        createLogEntry(
+          `Eliminó "${removedExp.description}" (${formatARS(removedExp.amount)})`
+        ),
+        ...(prev.activityLog || []),
+      ].slice(0, 60),
     }));
-    showToast('Gasto eliminado');
+    showToast(`Eliminado "${removedExp.description}"`, 'error', 5000, true);
+  };
+
+  const handleUndoDelete = () => {
+    if (!deletedBackup?.expense) return;
+    const { expense, index } = deletedBackup;
+    setState((prev) => {
+      if (prev.expenses.some((e) => e.id === expense.id)) return prev;
+      const next = [...prev.expenses];
+      const safeIndex = Math.min(Math.max(0, index), next.length);
+      next.splice(safeIndex, 0, expense);
+      return {
+        ...prev,
+        expenses: next,
+        activityLog: [
+          createLogEntry(
+            `Restauró "${expense.description}" (${formatARS(expense.amount)})`
+          ),
+          ...(prev.activityLog || []),
+        ].slice(0, 60),
+      };
+    });
+    setDeletedBackup(null);
+    showToast('Ticket restaurado');
   };
 
   // ==================== LÓGICA PESTAÑA 3: CUENTAS CLARAS ====================
@@ -1342,6 +1514,7 @@ export default function App() {
 
       if (finalAmount > 0) {
         transfers.push({
+          key: `${debtor.id}->${creditor.id}:${finalAmount}`,
           fromId: debtor.id,
           fromName: debtor.name,
           toId: creditor.id,
@@ -1371,6 +1544,58 @@ export default function App() {
       transfers,
     };
   }, [state.participants, state.expenses, state.roundTo100]);
+
+  const paidTransfersCount = useMemo(
+    () =>
+      settlement.transfers.filter((t) => Boolean(state.paidTransfers?.[t.key]))
+        .length,
+    [settlement.transfers, state.paidTransfers]
+  );
+
+  const toggleTransferPaid = (transfer) => {
+    setState((prev) => {
+      const currentlyPaid = Boolean(prev.paidTransfers?.[transfer.key]);
+      const nextPaid = !currentlyPaid;
+      return {
+        ...prev,
+        paidTransfers: {
+          ...(prev.paidTransfers || {}),
+          [transfer.key]: nextPaid,
+        },
+        activityLog: [
+          createLogEntry(
+            nextPaid
+              ? `Pagado: ${transfer.fromName} → ${transfer.toName} (${formatARS(transfer.amount)})`
+              : `Desmarcó pago: ${transfer.fromName} → ${transfer.toName}`
+          ),
+          ...(prev.activityLog || []),
+        ].slice(0, 60),
+      };
+    });
+  };
+
+  const toggleCloseAccounts = () => {
+    setState((prev) => {
+      const nextClosed = !prev.isClosed;
+      return {
+        ...prev,
+        isClosed: nextClosed,
+        activityLog: [
+          createLogEntry(
+            nextClosed
+              ? 'Cerró las cuentas (edición bloqueada)'
+              : 'Reabrió las cuentas para editar'
+          ),
+          ...(prev.activityLog || []),
+        ].slice(0, 60),
+      };
+    });
+    showToast(
+      !state.isClosed
+        ? 'Cuentas cerradas: ya nadie puede modificar gastos'
+        : 'Cuentas reabiertas para edición'
+    );
+  };
 
   const shareSummaryWhatsApp = () => {
     if (state.participants.length === 0) {
@@ -1423,9 +1648,11 @@ export default function App() {
       lines.push('✨ ¡Están todos a mano! No hay transferencias pendientes.');
     } else {
       settlement.transfers.forEach((t) => {
+        const isPaid = Boolean(state.paidTransfers?.[t.key]);
+        const prefix = isPaid ? '✅ [PAGADO]' : '👉';
         const aliasTxt = t.toAlias ? ` (Alias: \`${t.toAlias}\`)` : '';
         lines.push(
-          `👉 *${t.fromName}* le transfiere *${formatARS(t.amount)}* a *${t.toName}*${aliasTxt}`
+          `${prefix} *${t.fromName}* le transfiere *${formatARS(t.amount)}* a *${t.toName}*${aliasTxt}`
         );
       });
     }
@@ -1520,6 +1747,7 @@ export default function App() {
       eventTitle: DEFAULT_TITLES[nextMode],
       isCustomTitle: false,
       activeTab: nextMode === 'general' ? 'expenses' : 'calc',
+      activityLog: roomId ? [createLogEntry('Reinició la sala desde cero')] : [],
     };
     setState(nextState);
     setTitleDraft(DEFAULT_TITLES[nextMode]);
@@ -1529,6 +1757,7 @@ export default function App() {
     }
     setShowResetModal(false);
     setEditingExpenseId(null);
+    setDeletedBackup(null);
     setExpenseDesc('');
     setExpenseAmountDigits('');
     setPayerMode('single');
@@ -1656,7 +1885,7 @@ export default function App() {
 
           {/* Segunda fila del header:
               - Fuera de sala: selector Asado vs General/Evento
-              - Dentro de sala: modo fijo + botón Salir de sala */}
+              - Dentro de sala: modo fijo + estado de bloqueo + botón Salir de sala */}
           {!roomId ? (
             <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
               <button
@@ -1686,24 +1915,31 @@ export default function App() {
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#1A1D23] border border-[#2A2E37]">
-              <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#F97316]">
-                {state.mode === 'asado' ? (
-                  <>
-                    <Flame className="w-3.5 h-3.5" />
-                    <span>Sala de Asado</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Sala General / Evento</span>
-                  </>
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#F97316]">
+                  {state.mode === 'asado' ? (
+                    <>
+                      <Flame className="w-3.5 h-3.5 shrink-0" />
+                      <span>Sala de Asado</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>Sala General</span>
+                    </>
+                  )}
+                </div>
+                {state.isClosed && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#F97316]/15 text-[#F97316] text-[10px] font-bold flex items-center gap-1">
+                    <Lock className="w-2.5 h-2.5" /> Cerrada
+                  </span>
                 )}
               </div>
 
               <button
                 type="button"
                 onClick={handleLeaveRoom}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#121417] border border-[#2A2E37] text-[11px] font-bold text-gray-300 hover:text-[#EF4444] hover:border-[#EF4444]/40 active:scale-95 transition"
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#121417] border border-[#2A2E37] text-[11px] font-bold text-gray-300 hover:text-[#EF4444] hover:border-[#EF4444]/40 active:scale-95 transition shrink-0"
                 title="Salir de esta sala para volver a elegir modo"
               >
                 <LogOut className="w-3 h-3" />
@@ -1713,17 +1949,31 @@ export default function App() {
           )}
         </header>
 
-        {/* Toast flotante */}
+        {/* Toast flotante (con soporte para botón Deshacer) */}
         {toast && (
-          <div className="fixed top-28 left-1/2 -translate-x-1/2 z-50 w-[90%] max-w-sm pointer-events-none">
+          <div
+            className={`fixed top-28 left-1/2 -translate-x-1/2 z-50 w-[90%] max-w-sm ${
+              toast.withUndo ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
             <div
-              className={`px-4 py-2.5 rounded-xl border shadow-lg text-sm font-semibold text-center flex items-center justify-center gap-2 ${
+              className={`px-4 py-2.5 rounded-xl border shadow-xl text-sm font-semibold flex items-center justify-between gap-3 ${
                 toast.tone === 'error'
                   ? 'bg-[#1A1D23] border-[#EF4444] text-[#EF4444]'
                   : 'bg-[#1A1D23] border-[#10B981] text-[#10B981]'
               }`}
             >
-              <span>{toast.message}</span>
+              <span className="truncate">{toast.message}</span>
+              {toast.withUndo && deletedBackup && (
+                <button
+                  type="button"
+                  onClick={handleUndoDelete}
+                  className="px-2.5 py-1 rounded-lg bg-[#F97316] text-[#121417] text-xs font-black flex items-center gap-1 shrink-0 active:scale-95 transition"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Deshacer</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1938,61 +2188,87 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 1. Gestión de participantes (ARRIBA DE TODO) */}
+              {/* Banner Poka-Yoke cuando las cuentas están cerradas */}
+              {state.isClosed && (
+                <div className="p-3.5 rounded-2xl bg-[#F97316]/10 border border-[#F97316]/40 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Lock className="w-4 h-4 text-[#F97316] shrink-0" />
+                    <div>
+                      <p className="text-xs font-extrabold text-[#F97316]">
+                        Cuentas cerradas (solo lectura)
+                      </p>
+                      <p className="text-[11px] text-gray-300">
+                        Los gastos están congelados para que puedan transferir tranquilos.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleCloseAccounts}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#1A1D23] border border-[#2A2E37] text-[11px] font-bold text-[#F3F4F6] shrink-0 active:scale-95 transition"
+                  >
+                    Reabrir
+                  </button>
+                </div>
+              )}
+
+              {/* 1. Gestión de participantes */}
               <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3">
                 <h3 className="text-sm font-bold flex items-center gap-2">
                   <UserPlus className="w-4 h-4 text-[#F97316]" />
                   Participantes ({state.participants.length})
                 </h3>
 
-                <form onSubmit={handleAddParticipant} className="space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={newName}
-                      onChange={(e) => setNewName(e.target.value)}
-                      placeholder="Nombre (ej: Valen)"
-                      className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
-                    />
-                    <input
-                      type="text"
-                      value={newAlias}
-                      onChange={(e) => setNewAlias(e.target.value)}
-                      placeholder="Alias/CBU (opcional)"
-                      className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
-                    />
-                  </div>
+                {!state.isClosed && (
+                  <form onSubmit={handleAddParticipant} className="space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={newName}
+                        onChange={(e) => setNewName(e.target.value)}
+                        placeholder="Nombre (ej: Valen)"
+                        className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                      />
+                      <input
+                        type="text"
+                        value={newAlias}
+                        onChange={(e) => setNewAlias(e.target.value)}
+                        placeholder="Alias/CBU (opcional)"
+                        className="bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2.5 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                      />
+                    </div>
 
-                  {state.mode === 'asado' ? (
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setNewDrinks((v) => !v)}
-                        className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-                          newDrinks
-                            ? 'bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]'
-                            : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                        }`}
-                      >
-                        <Wine className="w-3.5 h-3.5" />
-                        <span>{newDrinks ? 'Toma alcohol' : 'No toma alcohol'}</span>
-                      </button>
+                    {state.mode === 'asado' ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNewDrinks((v) => !v)}
+                          className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                            newDrinks
+                              ? 'bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]'
+                              : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                          }`}
+                        >
+                          <Wine className="w-3.5 h-3.5" />
+                          <span>{newDrinks ? 'Toma alcohol' : 'No toma alcohol'}</span>
+                        </button>
+                        <button
+                          type="submit"
+                          className="px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
+                        >
+                          + Sumar
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="submit"
-                        className="px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
+                        className="w-full py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
                       >
-                        + Sumar
+                        + Sumar participante
                       </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="submit"
-                      className="w-full py-2.5 rounded-xl bg-[#F3F4F6] text-[#121417] text-xs font-extrabold active:scale-95 transition"
-                    >
-                      + Sumar participante
-                    </button>
-                  )}
-                </form>
+                    )}
+                  </form>
+                )}
 
                 {state.participants.length === 0 ? (
                   <p className="text-xs text-gray-400 text-center py-2">
@@ -2044,8 +2320,9 @@ export default function App() {
                             {state.mode === 'asado' && (
                               <button
                                 type="button"
+                                disabled={state.isClosed}
                                 onClick={() => toggleParticipantAlcohol(p.id)}
-                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition ${
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition disabled:opacity-60 ${
                                   p.drinksAlcohol
                                     ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#10B981]'
                                     : 'bg-[#1A1D23] border-[#2A2E37] text-gray-400'
@@ -2056,14 +2333,16 @@ export default function App() {
                               </button>
                             )}
 
-                            <button
-                              type="button"
-                              onClick={() => removeParticipant(p.id)}
-                              className="p-2 rounded-lg text-gray-500 hover:text-[#EF4444] active:scale-95"
-                              aria-label={`Eliminar a ${p.name}`}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {!state.isClosed && (
+                              <button
+                                type="button"
+                                onClick={() => removeParticipant(p.id)}
+                                className="p-2 rounded-lg text-gray-500 hover:text-[#EF4444] active:scale-95"
+                                aria-label={`Eliminar a ${p.name}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -2072,415 +2351,417 @@ export default function App() {
                 )}
               </div>
 
-              {/* 2. Formulario rápido de ticket */}
-              <form
-                ref={expenseFormRef}
-                onSubmit={handleSaveExpense}
-                className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3 scroll-mt-28"
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <Receipt className="w-4 h-4 text-[#F97316]" />
-                    {editingExpenseId ? 'Editando gasto' : 'Cargar ticket rápido'}
-                  </h3>
-                  {editingExpenseId && (
-                    <button
-                      type="button"
-                      onClick={cancelEditExpense}
-                      className="text-xs text-gray-400 flex items-center gap-1"
-                    >
-                      <X className="w-3.5 h-3.5" /> Cancelar
-                    </button>
-                  )}
-                </div>
-
-                {/* Descripción + Monto con separador de miles y botón +000 */}
-                <div className="space-y-2">
-                  <input
-                    type="text"
-                    value={expenseDesc}
-                    onChange={(e) => setExpenseDesc(e.target.value)}
-                    placeholder={
-                      state.mode === 'asado'
-                        ? 'Ej: Carnicería, Escabio, Hielo...'
-                        : 'Ej: Cena, Nafta, Airbnb, Regalo...'
-                    }
-                    className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-3 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
-                  />
-
-                  <div className="flex items-stretch gap-2">
-                    <div className="relative flex-1">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-gray-400">
-                        $
-                      </span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={formattedAmountDisplay}
-                        onChange={handleAmountChange}
-                        placeholder={
-                          payerMode === 'multiple' && multiPayersSum > 0
-                            ? formatDigitsES(String(multiPayersSum))
-                            : expenseType === 'custom' && customSplitMode === 'exact'
-                              ? formatDigitsES(String(exactAmountsSum || '')) || '0'
-                              : '0'
-                        }
-                        className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl pl-7 pr-3 py-3 text-sm font-bold text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316] tabular-nums"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleMultiplyThousand}
-                      className="px-3.5 rounded-xl bg-[#121417] border border-[#2A2E37] text-xs font-extrabold text-[#F97316] hover:border-[#F97316]/60 active:scale-95 transition shrink-0"
-                      title="Multiplicar por 1.000"
-                    >
-                      +000
-                    </button>
-                  </div>
-                </div>
-
-                {/* ¿Quién puso la plata? (1 pagador o varios) */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs text-gray-400 font-medium">
-                      ¿Quién puso la plata?
-                    </label>
-                    {state.participants.length > 1 && (
+              {/* 2. Formulario rápido de ticket (oculto si las cuentas están cerradas) */}
+              {!state.isClosed && (
+                <form
+                  ref={expenseFormRef}
+                  onSubmit={handleSaveExpense}
+                  className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3 scroll-mt-28"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold flex items-center gap-2">
+                      <Receipt className="w-4 h-4 text-[#F97316]" />
+                      {editingExpenseId ? 'Editando gasto' : 'Cargar ticket rápido'}
+                    </h3>
+                    {editingExpenseId && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setPayerMode((prev) =>
-                            prev === 'single' ? 'multiple' : 'single'
-                          )
-                        }
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition active:scale-95 ${
-                          payerMode === 'multiple'
-                            ? 'bg-[#F97316] border-[#F97316] text-[#121417]'
-                            : 'bg-[#121417] border-[#2A2E37] text-[#F97316]'
-                        }`}
+                        onClick={cancelEditExpense}
+                        className="text-xs text-gray-400 flex items-center gap-1"
                       >
-                        <DollarSign className="w-3 h-3" />
-                        <span>
-                          {payerMode === 'multiple' ? 'Pagó 1 solo' : 'Pusieron varios'}
-                        </span>
+                        <X className="w-3.5 h-3.5" /> Cancelar
                       </button>
                     )}
                   </div>
 
-                  {state.participants.length === 0 ? (
-                    <p className="text-xs text-[#EF4444]">
-                      Agregá al menos un participante arriba para cargar gastos.
-                    </p>
-                  ) : payerMode === 'single' ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {state.participants.map((p) => {
-                        const selected = expensePayerId === p.id;
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => setExpensePayerId(p.id)}
-                            className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${
-                              selected
-                                ? 'bg-[#F97316] border-[#F97316] text-[#121417]'
-                                : 'bg-[#121417] border-[#2A2E37] text-gray-300'
-                            }`}
-                          >
-                            {p.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-gray-300">
-                          ¿Cuánto puso cada uno?
+                  {/* Descripción + Monto con separador de miles y botón +000 */}
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      value={expenseDesc}
+                      onChange={(e) => setExpenseDesc(e.target.value)}
+                      placeholder={
+                        state.mode === 'asado'
+                          ? 'Ej: Carnicería, Escabio, Hielo...'
+                          : 'Ej: Cena, Nafta, Airbnb, Regalo...'
+                      }
+                      className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-3 text-sm text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316]"
+                    />
+
+                    <div className="flex items-stretch gap-2">
+                      <div className="relative flex-1">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-gray-400">
+                          $
                         </span>
-                        <button
-                          type="button"
-                          onClick={handleSplitPayersEqually}
-                          className="text-[11px] font-bold text-[#F97316] hover:underline"
-                        >
-                          Partes iguales
-                        </button>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={formattedAmountDisplay}
+                          onChange={handleAmountChange}
+                          placeholder={
+                            payerMode === 'multiple' && multiPayersSum > 0
+                              ? formatDigitsES(String(multiPayersSum))
+                              : expenseType === 'custom' && customSplitMode === 'exact'
+                                ? formatDigitsES(String(exactAmountsSum || '')) || '0'
+                                : '0'
+                          }
+                          className="w-full bg-[#121417] border border-[#2A2E37] rounded-xl pl-7 pr-3 py-3 text-sm font-bold text-[#F3F4F6] placeholder-gray-500 focus:outline-none focus:border-[#F97316] tabular-nums"
+                        />
                       </div>
-
-                      <div className="space-y-1.5">
-                        {state.participants.map((p) => (
-                          <div
-                            key={p.id}
-                            className="flex items-center justify-between gap-2 bg-[#1A1D23] border border-[#2A2E37] rounded-xl px-2.5 py-1.5"
-                          >
-                            <span className="text-xs font-bold text-[#F3F4F6] truncate">
-                              {p.name}
-                            </span>
-                            <div className="relative w-32 shrink-0">
-                              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400">
-                                $
-                              </span>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                value={formatDigitsES(multiPayerDigits[p.id] || '')}
-                                onChange={(e) =>
-                                  handleMultiPayerAmountChange(p.id, e.target.value)
-                                }
-                                placeholder="0"
-                                className="w-full bg-[#121417] border border-[#2A2E37] rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-bold text-right text-[#F3F4F6] placeholder-gray-600 focus:outline-none focus:border-[#F97316] tabular-nums"
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2A2E37] text-[11px]">
-                        <span className="text-gray-400">
-                          Suma pagada:{' '}
-                          <strong className="text-[#F3F4F6]">
-                            {formatARS(multiPayersSum)}
-                          </strong>
-                        </span>
-
-                        {expenseAmountDigits ? (
-                          Number(expenseAmountDigits) === multiPayersSum ? (
-                            <span className="text-[#10B981] font-bold">
-                              ✓ Coincide con el total
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpenseAmountDigits(
-                                  multiPayersSum > 0 ? String(multiPayersSum) : ''
-                                )
-                              }
-                              className="text-[#F97316] font-bold underline"
-                            >
-                              Usar {formatARS(multiPayersSum)} como total
-                            </button>
-                          )
-                        ) : (
-                          <span className="text-gray-500">
-                            Se usará como total del ticket
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Quiénes pagan (consumen) este ticket */}
-                <div className="space-y-2">
-                  <label className="text-xs text-gray-400 font-medium">
-                    ¿Quiénes pagan este ticket?
-                  </label>
-                  <div
-                    className={`grid gap-1.5 ${
-                      state.mode === 'asado' ? 'grid-cols-3' : 'grid-cols-2'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectExpenseType('general')}
-                      className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition ${
-                        expenseType === 'general'
-                          ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
-                          : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                      }`}
-                    >
-                      Todos
-                    </button>
-
-                    {state.mode === 'asado' && (
                       <button
                         type="button"
-                        onClick={() => handleSelectExpenseType('alcohol')}
-                        disabled={!hasDrinkers}
-                        className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1 ${
-                          !hasDrinkers
-                            ? 'bg-[#121417]/50 border-[#2A2E37]/50 text-gray-600 cursor-not-allowed'
-                            : expenseType === 'alcohol'
-                              ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
-                              : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                        }`}
+                        onClick={handleMultiplyThousand}
+                        className="px-3.5 rounded-xl bg-[#121417] border border-[#2A2E37] text-xs font-extrabold text-[#F97316] hover:border-[#F97316]/60 active:scale-95 transition shrink-0"
+                        title="Multiplicar por 1.000"
                       >
-                        <Wine className="w-3 h-3 shrink-0" />
-                        <span>Solo alcohol</span>
+                        +000
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleSelectExpenseType('custom')}
-                      className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1 ${
-                        expenseType === 'custom'
-                          ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
-                          : 'bg-[#121417] border-[#2A2E37] text-gray-400'
-                      }`}
-                    >
-                      <Users className="w-3 h-3 shrink-0" />
-                      <span>Elegir quiénes</span>
-                    </button>
+                    </div>
                   </div>
 
-                  {state.mode === 'asado' && !hasDrinkers && (
-                    <p className="text-[11px] text-gray-500 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3 h-3 text-[#F97316] shrink-0" />
-                      <span>
-                        "Solo alcohol" deshabilitado porque nadie está marcado como "Toma".
-                      </span>
-                    </p>
-                  )}
-
-                  {expenseType === 'custom' && (
-                    <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2.5">
-                      {/* Switch entre partes iguales y Por persona ($) */}
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-gray-300">
-                          {customSplitMode === 'equal'
-                            ? `Partes iguales (${customParticipantIds.length}/${state.participants.length})`
-                            : 'Monto exacto por persona'}
-                        </span>
-
+                  {/* ¿Quién puso la plata? (1 pagador o varios) */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs text-gray-400 font-medium">
+                        ¿Quién puso la plata?
+                      </label>
+                      {state.participants.length > 1 && (
                         <button
                           type="button"
                           onClick={() =>
-                            setCustomSplitMode((prev) =>
-                              prev === 'equal' ? 'exact' : 'equal'
+                            setPayerMode((prev) =>
+                              prev === 'single' ? 'multiple' : 'single'
                             )
                           }
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition active:scale-95 ${
-                            customSplitMode === 'exact'
+                            payerMode === 'multiple'
                               ? 'bg-[#F97316] border-[#F97316] text-[#121417]'
-                              : 'bg-[#1A1D23] border-[#2A2E37] text-[#F97316]'
+                              : 'bg-[#121417] border-[#2A2E37] text-[#F97316]'
                           }`}
                         >
                           <DollarSign className="w-3 h-3" />
-                          <span>Por persona ($)</span>
+                          <span>
+                            {payerMode === 'multiple' ? 'Pagó 1 solo' : 'Pusieron varios'}
+                          </span>
                         </button>
-                      </div>
-
-                      {state.participants.length === 0 ? (
-                        <p className="text-xs text-gray-500">
-                          No hay participantes cargados todavía.
-                        </p>
-                      ) : customSplitMode === 'equal' ? (
-                        <>
-                          <div className="flex flex-wrap gap-1.5">
-                            {state.participants.map((p) => {
-                              const checked = customParticipantIds.includes(p.id);
-                              return (
-                                <button
-                                  key={p.id}
-                                  type="button"
-                                  onClick={() => toggleCustomParticipant(p.id)}
-                                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 transition active:scale-95 ${
-                                    checked
-                                      ? 'bg-[#10B981]/15 border-[#10B981] text-[#10B981]'
-                                      : 'bg-[#1A1D23] border-[#2A2E37] text-gray-500'
-                                  }`}
-                                >
-                                  {checked && <Check className="w-3 h-3 stroke-[3]" />}
-                                  <span>{p.name}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                          <div className="flex justify-end">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCustomParticipantIds(
-                                  customParticipantIds.length === state.participants.length
-                                    ? []
-                                    : state.participants.map((p) => p.id)
-                                )
-                              }
-                              className="text-[11px] font-bold text-[#F97316]"
-                            >
-                              {customParticipantIds.length === state.participants.length
-                                ? 'Desmarcar todos'
-                                : 'Marcar todos'}
-                            </button>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="space-y-2">
-                          <div className="space-y-1.5">
-                            {state.participants.map((p) => (
-                              <div
-                                key={p.id}
-                                className="flex items-center justify-between gap-2 bg-[#1A1D23] border border-[#2A2E37] rounded-xl px-2.5 py-1.5"
-                              >
-                                <span className="text-xs font-bold text-[#F3F4F6] truncate">
-                                  {p.name}
-                                </span>
-                                <div className="relative w-32 shrink-0">
-                                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400">
-                                    $
-                                  </span>
-                                  <input
-                                    type="text"
-                                    inputMode="numeric"
-                                    value={formatDigitsES(exactAmountsDigits[p.id] || '')}
-                                    onChange={(e) =>
-                                      handleExactAmountChange(p.id, e.target.value)
-                                    }
-                                    placeholder="0"
-                                    className="w-full bg-[#121417] border border-[#2A2E37] rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-bold text-right text-[#F3F4F6] placeholder-gray-600 focus:outline-none focus:border-[#F97316] tabular-nums"
-                                  />
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* Control de suma asignada vs total del ticket */}
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2A2E37] text-[11px]">
-                            <span className="text-gray-400">
-                              Asignado:{' '}
-                              <strong className="text-[#F3F4F6]">
-                                {formatARS(exactAmountsSum)}
-                              </strong>
-                            </span>
-
-                            {expenseAmountDigits ? (
-                              Number(expenseAmountDigits) === exactAmountsSum ? (
-                                <span className="text-[#10B981] font-bold">
-                                  ✓ Coincide con el total
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpenseAmountDigits(
-                                      exactAmountsSum > 0 ? String(exactAmountsSum) : ''
-                                    )
-                                  }
-                                  className="text-[#F97316] font-bold underline"
-                                >
-                                  Usar {formatARS(exactAmountsSum)} como total
-                                </button>
-                              )
-                            ) : (
-                              <span className="text-gray-500">
-                                Se usará como total del ticket
-                              </span>
-                            )}
-                          </div>
-                        </div>
                       )}
                     </div>
-                  )}
-                </div>
 
-                <button
-                  type="submit"
-                  className="w-full py-3.5 rounded-xl bg-[#F97316] text-[#121417] font-extrabold text-sm active:scale-[0.98] transition"
-                >
-                  {editingExpenseId ? 'Guardar cambios' : 'Agregar gasto'}
-                </button>
-              </form>
+                    {state.participants.length === 0 ? (
+                      <p className="text-xs text-[#EF4444]">
+                        Agregá al menos un participante arriba para cargar gastos.
+                      </p>
+                    ) : payerMode === 'single' ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {state.participants.map((p) => {
+                          const selected = expensePayerId === p.id;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => setExpensePayerId(p.id)}
+                              className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                                selected
+                                  ? 'bg-[#F97316] border-[#F97316] text-[#121417]'
+                                  : 'bg-[#121417] border-[#2A2E37] text-gray-300'
+                              }`}
+                            >
+                              {p.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-gray-300">
+                            ¿Cuánto puso cada uno?
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleSplitPayersEqually}
+                            className="text-[11px] font-bold text-[#F97316] hover:underline"
+                          >
+                            Partes iguales
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {state.participants.map((p) => (
+                            <div
+                              key={p.id}
+                              className="flex items-center justify-between gap-2 bg-[#1A1D23] border border-[#2A2E37] rounded-xl px-2.5 py-1.5"
+                            >
+                              <span className="text-xs font-bold text-[#F3F4F6] truncate">
+                                {p.name}
+                              </span>
+                              <div className="relative w-32 shrink-0">
+                                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400">
+                                  $
+                                </span>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={formatDigitsES(multiPayerDigits[p.id] || '')}
+                                  onChange={(e) =>
+                                    handleMultiPayerAmountChange(p.id, e.target.value)
+                                  }
+                                  placeholder="0"
+                                  className="w-full bg-[#121417] border border-[#2A2E37] rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-bold text-right text-[#F3F4F6] placeholder-gray-600 focus:outline-none focus:border-[#F97316] tabular-nums"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2A2E37] text-[11px]">
+                          <span className="text-gray-400">
+                            Suma pagada:{' '}
+                            <strong className="text-[#F3F4F6]">
+                              {formatARS(multiPayersSum)}
+                            </strong>
+                          </span>
+
+                          {expenseAmountDigits ? (
+                            Number(expenseAmountDigits) === multiPayersSum ? (
+                              <span className="text-[#10B981] font-bold">
+                                ✓ Coincide con el total
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpenseAmountDigits(
+                                    multiPayersSum > 0 ? String(multiPayersSum) : ''
+                                  )
+                                }
+                                className="text-[#F97316] font-bold underline"
+                              >
+                                Usar {formatARS(multiPayersSum)} como total
+                              </button>
+                            )
+                          ) : (
+                            <span className="text-gray-500">
+                              Se usará como total del ticket
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Quiénes pagan (consumen) este ticket */}
+                  <div className="space-y-2">
+                    <label className="text-xs text-gray-400 font-medium">
+                      ¿Quiénes pagan este ticket?
+                    </label>
+                    <div
+                      className={`grid gap-1.5 ${
+                        state.mode === 'asado' ? 'grid-cols-3' : 'grid-cols-2'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSelectExpenseType('general')}
+                        className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition ${
+                          expenseType === 'general'
+                            ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                            : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                        }`}
+                      >
+                        Todos
+                      </button>
+
+                      {state.mode === 'asado' && (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectExpenseType('alcohol')}
+                          disabled={!hasDrinkers}
+                          className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1 ${
+                            !hasDrinkers
+                              ? 'bg-[#121417]/50 border-[#2A2E37]/50 text-gray-600 cursor-not-allowed'
+                              : expenseType === 'alcohol'
+                                ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                                : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                          }`}
+                        >
+                          <Wine className="w-3 h-3 shrink-0" />
+                          <span>Solo alcohol</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleSelectExpenseType('custom')}
+                        className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1 ${
+                          expenseType === 'custom'
+                            ? 'bg-[#F97316]/15 border-[#F97316] text-[#F97316]'
+                            : 'bg-[#121417] border-[#2A2E37] text-gray-400'
+                        }`}
+                      >
+                        <Users className="w-3 h-3 shrink-0" />
+                        <span>Elegir quiénes</span>
+                      </button>
+                    </div>
+
+                    {state.mode === 'asado' && !hasDrinkers && (
+                      <p className="text-[11px] text-gray-500 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3 h-3 text-[#F97316] shrink-0" />
+                        <span>
+                          "Solo alcohol" deshabilitado porque nadie está marcado como "Toma".
+                        </span>
+                      </p>
+                    )}
+
+                    {expenseType === 'custom' && (
+                      <div className="p-2.5 rounded-xl bg-[#121417] border border-[#2A2E37] space-y-2.5">
+                        {/* Switch entre partes iguales y Por persona ($) */}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-gray-300">
+                            {customSplitMode === 'equal'
+                              ? `Partes iguales (${customParticipantIds.length}/${state.participants.length})`
+                              : 'Monto exacto por persona'}
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCustomSplitMode((prev) =>
+                                prev === 'equal' ? 'exact' : 'equal'
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition active:scale-95 ${
+                              customSplitMode === 'exact'
+                                ? 'bg-[#F97316] border-[#F97316] text-[#121417]'
+                                : 'bg-[#1A1D23] border-[#2A2E37] text-[#F97316]'
+                            }`}
+                          >
+                            <DollarSign className="w-3 h-3" />
+                            <span>Por persona ($)</span>
+                          </button>
+                        </div>
+
+                        {state.participants.length === 0 ? (
+                          <p className="text-xs text-gray-500">
+                            No hay participantes cargados todavía.
+                          </p>
+                        ) : customSplitMode === 'equal' ? (
+                          <>
+                            <div className="flex flex-wrap gap-1.5">
+                              {state.participants.map((p) => {
+                                const checked = customParticipantIds.includes(p.id);
+                                return (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    onClick={() => toggleCustomParticipant(p.id)}
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 transition active:scale-95 ${
+                                      checked
+                                        ? 'bg-[#10B981]/15 border-[#10B981] text-[#10B981]'
+                                        : 'bg-[#1A1D23] border-[#2A2E37] text-gray-500'
+                                    }`}
+                                  >
+                                    {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                                    <span>{p.name}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCustomParticipantIds(
+                                    customParticipantIds.length === state.participants.length
+                                      ? []
+                                      : state.participants.map((p) => p.id)
+                                  )
+                                }
+                                className="text-[11px] font-bold text-[#F97316]"
+                              >
+                                {customParticipantIds.length === state.participants.length
+                                  ? 'Desmarcar todos'
+                                  : 'Marcar todos'}
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="space-y-1.5">
+                              {state.participants.map((p) => (
+                                <div
+                                  key={p.id}
+                                  className="flex items-center justify-between gap-2 bg-[#1A1D23] border border-[#2A2E37] rounded-xl px-2.5 py-1.5"
+                                >
+                                  <span className="text-xs font-bold text-[#F3F4F6] truncate">
+                                    {p.name}
+                                  </span>
+                                  <div className="relative w-32 shrink-0">
+                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400">
+                                      $
+                                    </span>
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      value={formatDigitsES(exactAmountsDigits[p.id] || '')}
+                                      onChange={(e) =>
+                                        handleExactAmountChange(p.id, e.target.value)
+                                      }
+                                      placeholder="0"
+                                      className="w-full bg-[#121417] border border-[#2A2E37] rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-bold text-right text-[#F3F4F6] placeholder-gray-600 focus:outline-none focus:border-[#F97316] tabular-nums"
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+
+                            {/* Control de suma asignada vs total del ticket */}
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2A2E37] text-[11px]">
+                              <span className="text-gray-400">
+                                Asignado:{' '}
+                                <strong className="text-[#F3F4F6]">
+                                  {formatARS(exactAmountsSum)}
+                                </strong>
+                              </span>
+
+                              {expenseAmountDigits ? (
+                                Number(expenseAmountDigits) === exactAmountsSum ? (
+                                  <span className="text-[#10B981] font-bold">
+                                    ✓ Coincide con el total
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpenseAmountDigits(
+                                        exactAmountsSum > 0 ? String(exactAmountsSum) : ''
+                                      )
+                                    }
+                                    className="text-[#F97316] font-bold underline"
+                                  >
+                                    Usar {formatARS(exactAmountsSum)} como total
+                                  </button>
+                                )
+                              ) : (
+                                <span className="text-gray-500">
+                                  Se usará como total del ticket
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-3.5 rounded-xl bg-[#F97316] text-[#121417] font-extrabold text-sm active:scale-[0.98] transition"
+                  >
+                    {editingExpenseId ? 'Guardar cambios' : 'Agregar gasto'}
+                  </button>
+                </form>
+              )}
 
               {/* 3. Listado de gastos */}
               <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-3">
@@ -2566,22 +2847,26 @@ export default function App() {
                             <span className="text-sm font-extrabold text-[#F3F4F6] mr-1">
                               {formatARS(exp.amount)}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => startEditExpense(exp)}
-                              className="p-2 rounded-lg bg-[#1A1D23] border border-[#2A2E37] text-gray-300 active:scale-95"
-                              aria-label="Editar gasto"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => removeExpense(exp.id)}
-                              className="p-2 rounded-lg bg-[#1A1D23] border border-[#2A2E37] text-[#EF4444] active:scale-95"
-                              aria-label="Borrar gasto"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {!state.isClosed && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditExpense(exp)}
+                                  className="p-2 rounded-lg bg-[#1A1D23] border border-[#2A2E37] text-gray-300 active:scale-95"
+                                  aria-label="Editar gasto"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeExpense(exp.id)}
+                                  className="p-2 rounded-lg bg-[#1A1D23] border border-[#2A2E37] text-[#EF4444] active:scale-95"
+                                  aria-label="Borrar gasto"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
                       );
@@ -2589,17 +2874,83 @@ export default function App() {
                   </div>
                 )}
               </div>
+
+              {/* 4. Log de actividad / Trazabilidad */}
+              {state.activityLog && state.activityLog.length > 0 && (
+                <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowLogPanel((v) => !v)}
+                    className="w-full px-3.5 py-3 flex items-center justify-between text-left active:opacity-80"
+                  >
+                    <div className="flex items-center gap-2">
+                      <ClipboardList className="w-4 h-4 text-[#F97316]" />
+                      <span className="text-xs font-bold uppercase tracking-wider text-gray-300">
+                        Registro de actividad ({state.activityLog.length})
+                      </span>
+                    </div>
+                    {showLogPanel ? (
+                      <ChevronUp className="w-4 h-4 text-gray-400" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-gray-400" />
+                    )}
+                  </button>
+
+                  {showLogPanel && (
+                    <div className="px-3.5 pb-3.5 pt-1 border-t border-[#2A2E37] space-y-1.5 max-h-48 overflow-y-auto">
+                      {state.activityLog.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex items-start justify-between gap-2 text-[11px] py-1 border-b border-[#2A2E37]/40 last:border-none"
+                        >
+                          <span className="text-gray-300">{entry.text}</span>
+                          <span className="text-gray-500 font-mono shrink-0">
+                            {entry.time}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
           )}
 
           {/* ==================== PESTAÑA 3: CUENTAS CLARAS ==================== */}
           {state.activeTab === 'summary' && (
             <section className="space-y-4">
-              <div>
-                <h2 className="text-lg font-bold">¿Quién paga?</h2>
-                <p className="text-xs text-gray-400">
-                  Mínima cantidad de transferencias para quedar a mano
-                </p>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-lg font-bold">¿Quién paga?</h2>
+                  <p className="text-xs text-gray-400">
+                    Mínima cantidad de transferencias para quedar a mano
+                  </p>
+                </div>
+
+                {/* Botón Cerrar / Reabrir cuentas */}
+                {state.expenses.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={toggleCloseAccounts}
+                    className={`px-3 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 shrink-0 active:scale-95 transition ${
+                      state.isClosed
+                        ? 'bg-[#F97316] border-[#F97316] text-[#121417]'
+                        : 'bg-[#1A1D23] border-[#2A2E37] text-gray-200 hover:border-[#F97316]/60'
+                    }`}
+                  >
+                    {state.isClosed ? (
+                      <>
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>Reabrir cuentas</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5 text-[#F97316]" />
+                        <span>Cerrar cuentas</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
 
               {/* Resumen superior */}
@@ -2671,19 +3022,27 @@ export default function App() {
                 )}
               </div>
 
-              {/* Transferencias simplificadas + toggle Redondear a $100 */}
+              {/* Transferencias simplificadas + checklist de pagos + toggle Redondear a $100 */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between px-1 gap-2">
-                  <h3 className="text-sm font-bold">
-                    Transferencias ({settlement.transfers.length})
-                  </h3>
+                  <div>
+                    <h3 className="text-sm font-bold">
+                      Transferencias ({settlement.transfers.length})
+                    </h3>
+                    {settlement.transfers.length > 0 && (
+                      <p className="text-[11px] text-[#10B981] font-semibold">
+                        {paidTransfersCount} de {settlement.transfers.length} pagadas
+                      </p>
+                    )}
+                  </div>
 
                   <button
                     type="button"
+                    disabled={state.isClosed}
                     onClick={() =>
                       setState((prev) => ({ ...prev, roundTo100: !prev.roundTo100 }))
                     }
-                    className="flex items-center gap-2 py-1 px-2 rounded-xl bg-[#1A1D23] border border-[#2A2E37] active:scale-95 transition"
+                    className="flex items-center gap-2 py-1 px-2 rounded-xl bg-[#1A1D23] border border-[#2A2E37] active:scale-95 transition disabled:opacity-60"
                   >
                     <span className="text-[11px] font-semibold text-gray-300">
                       Redondear a $100
@@ -2702,6 +3061,20 @@ export default function App() {
                   </button>
                 </div>
 
+                {/* Barra visual de avance de pagos */}
+                {settlement.transfers.length > 0 && (
+                  <div className="w-full h-2 rounded-full bg-[#1A1D23] border border-[#2A2E37] overflow-hidden">
+                    <div
+                      className="h-full bg-[#10B981] transition-all duration-300"
+                      style={{
+                        width: `${Math.round(
+                          (paidTransfersCount / settlement.transfers.length) * 100
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                )}
+
                 {state.participants.length === 0 || state.expenses.length === 0 ? (
                   <div className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-6 text-center space-y-2">
                     <p className="text-sm text-gray-300 font-semibold">
@@ -2718,56 +3091,104 @@ export default function App() {
                     </p>
                   </div>
                 ) : (
-                  settlement.transfers.map((t, idx) => (
-                    <div
-                      key={`${t.fromId}-${t.toId}-${idx}`}
-                      className="bg-[#1A1D23] border border-[#2A2E37] rounded-2xl p-3.5 space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 flex-wrap min-w-0">
-                          <span className="px-2.5 py-1 rounded-lg bg-[#EF4444]/15 text-[#EF4444] text-xs font-extrabold">
-                            {t.fromName}
-                          </span>
-                          <ArrowRight className="w-4 h-4 text-gray-500 shrink-0" />
-                          <span className="px-2.5 py-1 rounded-lg bg-[#10B981]/15 text-[#10B981] text-xs font-extrabold">
-                            {t.toName}
+                  settlement.transfers.map((t, idx) => {
+                    const isPaid = Boolean(state.paidTransfers?.[t.key]);
+                    return (
+                      <div
+                        key={`${t.key}-${idx}`}
+                        className={`border rounded-2xl p-3.5 space-y-2.5 transition ${
+                          isPaid
+                            ? 'bg-[#121417]/70 border-[#10B981]/40 opacity-75'
+                            : 'bg-[#1A1D23] border-[#2A2E37]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap min-w-0">
+                            <span
+                              className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
+                                isPaid
+                                  ? 'bg-[#2A2E37] text-gray-400 line-through'
+                                  : 'bg-[#EF4444]/15 text-[#EF4444]'
+                              }`}
+                            >
+                              {t.fromName}
+                            </span>
+                            <ArrowRight className="w-4 h-4 text-gray-500 shrink-0" />
+                            <span
+                              className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
+                                isPaid
+                                  ? 'bg-[#2A2E37] text-gray-400 line-through'
+                                  : 'bg-[#10B981]/15 text-[#10B981]'
+                              }`}
+                            >
+                              {t.toName}
+                            </span>
+                          </div>
+                          <span
+                            className={`text-lg font-black shrink-0 ${
+                              isPaid ? 'text-gray-400 line-through' : 'text-[#F3F4F6]'
+                            }`}
+                          >
+                            {formatARS(t.amount)}
                           </span>
                         </div>
-                        <span className="text-lg font-black text-[#F3F4F6] shrink-0">
-                          {formatARS(t.amount)}
-                        </span>
-                      </div>
 
-                      <p className="text-xs text-gray-400">
-                        <strong className="text-[#F3F4F6]">{t.fromName}</strong> le transfiere{' '}
-                        <strong className="text-[#F97316]">{formatARS(t.amount)}</strong> a{' '}
-                        <strong className="text-[#F3F4F6]">{t.toName}</strong>
-                      </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs text-gray-400">
+                            <strong className="text-[#F3F4F6]">{t.fromName}</strong> le
+                            transfiere{' '}
+                            <strong className="text-[#F97316]">{formatARS(t.amount)}</strong>{' '}
+                            a <strong className="text-[#F3F4F6]">{t.toName}</strong>
+                          </p>
 
-                      {t.toAlias && (
-                        <div className="flex items-center justify-between gap-2 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2">
-                          <div className="min-w-0">
-                            <p className="text-[10px] text-gray-400 uppercase">
-                              Alias / CBU de {t.toName}
-                            </p>
-                            <p className="text-xs font-mono font-bold text-[#F3F4F6] truncate">
-                              {t.toAlias}
-                            </p>
-                          </div>
                           <button
                             type="button"
-                            onClick={() =>
-                              copyToClipboard(t.toAlias, `Alias de ${t.toName} copiado`)
-                            }
-                            className="px-3 py-1.5 rounded-lg bg-[#1A1D23] border border-[#2A2E37] text-xs font-bold text-[#F97316] flex items-center gap-1.5 shrink-0 active:scale-95 transition"
+                            onClick={() => toggleTransferPaid(t)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border flex items-center gap-1.5 shrink-0 active:scale-95 transition ${
+                              isPaid
+                                ? 'bg-[#10B981] border-[#10B981] text-[#121417]'
+                                : 'bg-[#121417] border-[#2A2E37] text-gray-200 hover:border-[#10B981]/60'
+                            }`}
                           >
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>Copiar</span>
+                            {isPaid ? (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Pagado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Circle className="w-3.5 h-3.5 text-gray-400" />
+                                <span>Marcar pagado</span>
+                              </>
+                            )}
                           </button>
                         </div>
-                      )}
-                    </div>
-                  ))
+
+                        {t.toAlias && !isPaid && (
+                          <div className="flex items-center justify-between gap-2 bg-[#121417] border border-[#2A2E37] rounded-xl px-3 py-2">
+                            <div className="min-w-0">
+                              <p className="text-[10px] text-gray-400 uppercase">
+                                Alias / CBU de {t.toName}
+                              </p>
+                              <p className="text-xs font-mono font-bold text-[#F3F4F6] truncate">
+                                {t.toAlias}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                copyToClipboard(t.toAlias, `Alias de ${t.toName} copiado`)
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-[#1A1D23] border border-[#2A2E37] text-xs font-bold text-[#F97316] flex items-center gap-1.5 shrink-0 active:scale-95 transition"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copiar</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
 
