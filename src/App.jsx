@@ -1,20 +1,3 @@
-
-Necesito que modifiques el código de mi aplicación React ("no me robes ratón") aplicando estos dos cambios puntuales, manteniendo intacta toda la lógica existente de Supabase en tiempo real, el cálculo de balances y el diseño actual:
-Lista de participantes vacía al inicio:
-Eliminá los 3 participantes de ejemplo por defecto ("Valen", "Juan", "Lucas").
-El estado inicial (DEFAULT_STATE.participants) debe arrancar como un array vacío [].
-Cuando no haya participantes cargados, mostrá un mensaje claro invitando a agregar los nombres arriba antes de cargar gastos, y asegurá que el formulario de tickets no rompa ni intente seleccionar un pagador inexistente.
-Múltiples pagadores en un mismo ticket (dividir quién pagó una cosa):
-Actualmente cada gasto tiene un único payerId ("¿Quién pagó?"). Necesito que un mismo gasto pueda ser pagado por UNA persona o dividido entre VARIAS personas que pusieron plata para ese ticket (por ejemplo: un gasto de $30.000 donde Juan pagó $20.000 y Pedro pagó $10.000, o dividido en partes iguales entre quienes pagaron).
-En el formulario de carga y edición de tickets, reemplazá la selección única de "¿Quién pagó?" por un selector donde se pueda:
-a) 1 pagador (modo rápido con un clic, igual que ahora).
-b) Varios pagadores (permitiendo elegir quiénes pagaron ese ticket y definir si pusieron partes iguales o ingresar el monto exacto que puso cada uno, validando que la suma coincida con el total del gasto).
-Actualizá la estructura del objeto de gasto (manteniendo compatibilidad retroactiva con gastos viejos que solo tengan payerId para no romper salas existentes en Supabase) usando por ejemplo un array payers: [{ participantId, amount }].
-Actualizá el cálculo de saldos (paidMap en settlement), el listado de tickets cargados (mostrando todos los que pagaron y cuánto puso cada uno), el historial y el resumen de WhatsApp para reflejar correctamente los pagos múltiples.
-Devolveme el archivo src/App.jsx completo y listo para copiar y pegar.
-este es el cofdigo actualizado
-3:33 PM
-```jsx
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import {
